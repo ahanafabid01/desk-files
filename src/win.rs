@@ -83,6 +83,14 @@ dll!("user32" {
     pub fn GetCursorPos(p: *mut POINT) -> i32;
     pub fn ClientToScreen(h: H, p: *mut POINT) -> i32;
     pub fn CreatePopupMenu() -> H;
+    pub fn SetCapture(h: H) -> H;
+    pub fn GetCapture() -> H;
+    pub fn ReleaseCapture() -> i32;
+    pub fn DragDetect(h: H, p: POINT) -> i32;
+    pub fn UpdateWindow(h: H) -> i32;
+    pub fn GetMenuItemCount(m: H) -> i32;
+    pub fn GetMenuItemID(m: H, i: i32) -> u32;
+    pub fn DeleteMenu(m: H, i: u32, f: u32) -> i32;
     pub fn AppendMenuW(m: H, f: u32, id: usize, s: *const u16) -> i32;
     pub fn TrackPopupMenu(m: H, f: u32, x: i32, y: i32, r: i32, h: H, rc: *const RECT) -> i32;
     pub fn DestroyMenu(m: H) -> i32;

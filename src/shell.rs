@@ -118,9 +118,7 @@ pub fn read(loc: &str) -> Result<Vec<Item>, String> {
         let all = place.bind(&BY_ENUM, &ENUM_ITEMS).ok_or("This place cannot be opened. If it is a drive, check that something is in it.")?;
         let (virt, deleted) = (loc.starts_with("::"), loc == RECYCLE_BIN);
         let mut out = vec![];
-        loop {
-            let mut c = Com(null_mut());
-            if com!(all, 3, 1 => u32, &mut c.0 => *mut Ptr, null_mut() => *mut u32) != 0 { break; }
+        while let Some(c) = next(&all) {
             let Some(c) = c.ask(&SHELL_ITEM2) else { continue };
             let mut attr = 0u32;
             com!(c, 6, 0x2040_0000 => u32, &mut attr => *mut u32);
@@ -138,6 +136,29 @@ pub fn read(loc: &str) -> Result<Vec<Item>, String> {
         Ok(out)
     }
 }
+unsafe fn next(all: &Com) -> Option<Com> { let mut c = Com(null_mut()); (com!(all, 3, 1 => u32, &mut c.0 => *mut Ptr, null_mut() => *mut u32) == 0).then_some(c) }
+
+/// The folders pinned to Quick access: name, path, and the item there, which is the one that can be unpinned.
+pub fn pinned() -> Vec<(String, String, Pidl)> {
+    let mut out = vec![];
+    unsafe {
+        let Some(all) = Pidl::parse("shell:::{679F85CB-0220-4080-B29B-5540CC05AAB6}").and_then(|p| p.item()).and_then(|p| p.bind(&BY_ENUM, &ENUM_ITEMS)) else { return out };
+        while let Some(c) = next(&all) {
+            let Some(c) = c.ask(&SHELL_ITEM2) else { continue };
+            let mut on = 0;
+            com!(c, 20, &PKEY(GUID(0x30C8EEF4, 0xA832, 0x41E2, [0xAB, 0x32, 0xE3, 0xC3, 0xCA, 0x28, 0xFD, 0x29]), 4) => *const PKEY, &mut on => *mut i32);
+            if let (true, Some(n), Some(p), Some(id)) = (on != 0, c.name(0), c.name(0x8002_8000), Pidl::of(&c)) { out.push((n, p, id)); }
+        }
+    }
+    out
+}
+/// Adds a folder to Quick access or takes it out. File Explorer and the Open and Save windows of Windows use the same list.
+pub fn pin(path: &str, on: bool) -> bool {
+    let has = pinned().into_iter().find(|p| p.1.eq_ignore_ascii_case(path));
+    if has.is_some() == on { return true; }
+    has.map(|p| p.2).or_else(|| Pidl::parse(path)).and_then(|p| p.item()).is_some_and(|i| verb(&i, 0, if on { "pintohome" } else { "unpinfromhome" }, false))
+}
+
 /// Free and total space.
 pub fn space(path: &str) -> (u64, u64) { unsafe { let (mut a, mut t) = (0, 0); GetDiskFreeSpaceExW(wide(path).as_ptr(), &mut a, &mut t, null_mut()); (a, t) } }
 
@@ -216,6 +237,13 @@ pub fn menu(on: &Com, background: bool, h: H, at: POINT, own: H, shift: bool) ->
     unsafe {
         let m = if background { on.bind(&BY_VIEW, &CONTEXT_MENU) } else { on.ui(&CONTEXT_MENU) };
         if let Some(m) = &m { com!(m, 3, own => H, 0xFFFF_FFFF => u32, 0x100 => u32, 0x7FFF => u32, 0x14 | if shift { 0x100 } else { 0 } => u32); }
+        // Our own line for Quick access is at the top; one is enough.
+        if let Some(m) = &m {
+            for i in (0..GetMenuItemCount(own)).rev() {
+                let (id, mut b) = (GetMenuItemID(own, i) as usize, [0u16; 64]);
+                if (0x100..0x7FFF).contains(&id) && com!(m, 5, id - 0x100 => usize, 4 => u32, null_mut() => Ptr, b.as_mut_ptr() => *mut u16, 64 => u32) >= 0 && matches!(narrow(&b).as_str(), "pintohome" | "unpinfromhome") { DeleteMenu(own, i as u32, 0x400); }
+            }
+        }
         let three = m.as_ref().and_then(|m| m.ask(&CONTEXT_MENU3));
         MENU3.set(three.is_some());
         let sub = three.or_else(|| m.as_ref().and_then(|m| m.ask(&CONTEXT_MENU2)));
@@ -461,5 +489,17 @@ mod tests {
             assert!(!read(THIS_PC).unwrap().is_empty());
             std::fs::remove_dir_all(&d).unwrap();
         }
+    }
+    /// Changes the real Quick access list for a moment, so only by hand: cargo test quick_access -- --ignored
+    #[test] #[ignore] fn quick_access() {
+        unsafe { OleInitialize(null_mut()); }
+        let all = || pinned().into_iter().map(|p| p.1).collect::<Vec<_>>();
+        let (before, t) = (all(), std::env::temp_dir().join("Desk Files quick access"));
+        std::fs::create_dir_all(&t).unwrap();
+        let t = t.to_str().unwrap();
+        assert!(pin(t, true)); assert!(all().iter().any(|p| p.eq_ignore_ascii_case(t)));
+        assert!(pin(t, true)); assert_eq!(all().len(), before.len() + 1);
+        assert!(pin(t, false)); assert_eq!(all(), before);
+        std::fs::remove_dir(t).unwrap();
     }
 }

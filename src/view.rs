@@ -144,7 +144,12 @@ pub unsafe fn show(fresh: bool, pick: &[String]) {
     let at = focused();
     state(usize::MAX, 0, 3);
     a.quiet = true;
-    SendMessageW(a.list, 0x102F, a.rows.len(), 2);
+    // Staying where it is only works for a list that does not get shorter: otherwise the control goes on from a place that is gone,
+    // and draws the lines too low or not at all.
+    let shorter = a.rows.len() < SendMessageW(a.list, 0x1004, 0, 0) as usize;
+    if fresh || shorter { SendMessageW(a.list, 0x1013, 0, 0); }
+    SendMessageW(a.list, 0x102F, a.rows.len(), if shorter { 0 } else { 2 });
+    if shorter && !fresh { if let Some(r) = at.filter(|_| !a.rows.is_empty()) { SendMessageW(a.list, 0x1013, r.min(a.rows.len() - 1), 0); } }
     a.quiet = false;
     let want: std::collections::HashSet<&str> = pick.iter().map(|p| p.as_str()).collect();
     let mut first = None;
@@ -180,9 +185,10 @@ unsafe fn draw(d: &NMCUSTOMDRAW) {
     let st = SendMessageW(h, 0x102C, d.item, 0xF);
     let (on, focus, target) = (st & 2 != 0, st & 1 != 0 && a.keys && GetFocus() == h, st & 8 != 0);
     let faint = i.attrs & 2 != 0 || a.cut.contains(&i.path());
+    let hot = d.state & 0x40 != 0;
     let ink = if faint { mix(t.back, t.ink, 0.6) } else { t.ink };
     let get = |what: i32| { let mut r = RECT { l: what, ..Default::default() }; SendMessageW(h, 0x100E, d.item, &mut r as *mut RECT as isize); r };
-    let back = if target { mix(t.back, t.accent, 0.45) } else if on { mix(t.back, t.accent, 0.28) } else if d.state & 0x40 != 0 { mix(t.back, t.hover, 0.6) } else { t.back };
+    let back = if target { mix(t.back, t.accent, 0.45) } else if on { mix(t.back, t.accent, if hot { 0.38 } else { 0.28 }) } else if hot { t.hover } else { t.back };
     if a.grid {
         let (all, pic) = (get(0), get(1));
         fill(d.dc, &all, t.back);
@@ -240,6 +246,12 @@ pub unsafe fn notify(l: isize) -> isize {
                     let mut last = RECT::default();
                     r.t = if !a.rows.is_empty() && SendMessageW(a.list, 0x100E, a.rows.len() - 1, &mut last as *mut RECT as isize) != 0 { last.b } else { px(32) };
                     if r.t < r.b { fill(d.dc, &r, a.theme.back); }
+                }
+                if let Some((p, q)) = a.boxed {
+                    let (t, g) = (top(), Gfx::on(d.dc));
+                    let b = RECT { l: t.x + p.x.min(q.x), t: (t.y + p.y.min(q.y)).max(px(32)), r: t.x + p.x.max(q.x), b: t.y + p.y.max(q.y) };
+                    g.round(b, 1.0, a.theme.accent, 60);
+                    for e in [RECT { b: b.t + 1, ..b }, RECT { t: b.b - 1, ..b }, RECT { r: b.l + 1, ..b }, RECT { l: b.r - 1, ..b }] { fill(d.dc, &e, a.theme.accent); }
                 }
                 if a.rows.is_empty() {
                     if a.grid { fill(d.dc, &r, a.theme.back); }
@@ -313,12 +325,85 @@ pub unsafe fn drop_place(h: H, pt: POINT, dropped: bool) -> Place {
     }
 }
 
+/// Whether a press here begins a selection box: beside a name, or below the last line. Windows itself counts the whole first column as the name.
+unsafe fn beside(p: POINT) -> bool {
+    let (a, Some(row)) = (app(), hit(p)) else { return true };
+    if SendMessageW(a.list, 0x102C, row, 2) & 2 != 0 { return false; }
+    let mut r = RECT::default();
+    SendMessageW(a.list, 0x100E, row, &mut r as *mut RECT as isize);
+    p.x > r.l + (px(12 + 26 + 8) + measure(&a.items[a.rows[row] as usize].name, a.font)).min(width(a.list, 0))
+}
+/// The top of the first line, which is above the window when the list is scrolled.
+unsafe fn top() -> POINT { let mut r = RECT::default(); if SendMessageW(app().list, 0x100E, 0, &mut r as *mut RECT as isize) == 0 { r.t = px(32); } POINT { x: r.l, y: r.t } }
+
+/// Draws a box with the mouse and selects the lines it touches. Shift adds to the selection, Ctrl turns it around.
+unsafe fn select_box(h: H, from: POINT) {
+    let a = app();
+    let (shift, ctrl) = (GetKeyState(0x10) < 0, GetKeyState(0x11) < 0);
+    let before: std::collections::HashSet<usize> = if shift || ctrl { let (mut v, mut i) = (vec![], -1isize); loop { i = SendMessageW(h, 0x100C, i as usize, 2); if i < 0 { break v.into_iter().collect(); } v.push(i as usize); } } else { state(usize::MAX, 0, 3); Default::default() };
+    let t = top();
+    let start = POINT { x: from.x - t.x, y: from.y - t.y };
+    let (mut was, mut view, mut m) = (0..0, RECT::default(), MSG::default());
+    GetClientRect(h, &mut view);
+    a.dragging = true; // no reloading meanwhile
+    SetFocus(h);
+    SetCapture(h);
+    SetTimer(h, 77, 40, std::ptr::null_mut());
+    while GetCapture() == h {
+        if GetMessageW(&mut m, 0, 0, 0) <= 0 { PostQuitMessage(0); break; }
+        if m.msg == 0x202 || m.msg == 0x100 && m.w == 0x1B { break; }
+        if m.hwnd != h || m.msg != 0x200 && (m.msg, m.w) != (0x113, 77) { if !(0x200..=0x20D).contains(&m.msg) || m.msg == 0x20A { DispatchMessageW(&m); } continue; }
+        let mut p = POINT::default();
+        GetCursorPos(&mut p);
+        ScreenToClient(h, &mut p);
+        // Beyond the edge the list scrolls, faster further out.
+        let out = if p.y < px(32) { p.y - px(32) } else { (p.y - view.b).max(0) };
+        if m.msg == 0x113 { if out == 0 { continue; } SendMessageW(h, 0x1014, 0, ((out / px(ROW) + out.signum()) * px(ROW)) as isize); }
+        let t = top();
+        let end = POINT { x: p.x - t.x, y: p.y.clamp(px(32), view.b) - t.y };
+        a.boxed = Some((start, end));
+        // A box wholly to the right of the columns touches nothing.
+        let wide = start.x.min(end.x) < (0..4).map(|c| width(h, c)).sum();
+        let now = if wide { (start.y.min(end.y).max(0) / px(ROW)) as usize..((start.y.max(end.y).max(-1) + px(ROW)) / px(ROW)) as usize } else { 0..0 };
+        let now = now.start.min(a.rows.len())..now.end.min(a.rows.len());
+        if now != was {
+            for r in was.start.min(now.start)..was.end.max(now.end) {
+                if was.contains(&r) != now.contains(&r) { let b = before.contains(&r); state(r, if if now.contains(&r) { !(ctrl && b) } else { b } { 2 } else { 0 }, 2); }
+            }
+            was = now;
+            crate::selection_changed();
+        }
+        InvalidateRect(h, null(), 0);
+    }
+    KillTimer(h, 77);
+    ReleaseCapture();
+    (a.boxed, a.dragging) = (None, false);
+    if !was.is_empty() { state(was.start, 1, 1); }
+    crate::selection_changed();
+    InvalidateRect(h, null(), 0);
+}
+
 unsafe extern "system" fn list_proc(h: H, m: u32, w: usize, l: isize) -> isize {
     let next = || CallWindowProcW(GetWindowLongPtrW(h, -21), h, m, w, l);
     let a = app();
     match m {
         5 => { let r = next(); fit(h); r }
         0x133 => { SetTextColor(w as H, a.theme.ink); SetBkColor(w as H, a.theme.card); a.card }
+        // Dragging from beside a name draws a selection box, dragging the name takes the file along.
+        0x201 if !a.grid => {
+            let p = POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 };
+            if !beside(p) { return next(); }
+            // Shows the click at once, not only when the button is up.
+            let row = hit(p).filter(|_| GetKeyState(0x10) >= 0 && GetKeyState(0x11) >= 0);
+            if let Some(r) = row { state(usize::MAX, 0, 3); state(r, 3, 3); crate::selection_changed(); UpdateWindow(h); }
+            let mut s = p;
+            ClientToScreen(h, &mut s);
+            if DragDetect(h, s) != 0 { select_box(h, p); return 0; }
+            // It was a click, and the button is up already. A line that is still selected would be renamed.
+            if row.is_some() { state(usize::MAX, 0, 3); }
+            PostMessageW(h, 0x202, 0, l);
+            next()
+        }
         0x208 => { if let Some(r) = hit(POINT { x: l as i16 as i32, y: (l >> 16) as i16 as i32 }) { let i = &a.items[a.rows[r] as usize]; if i.dir { crate::new_tab(&i.path(), false); } } 0 }
         // Draws the column titles, which Windows itself would paint black on dark.
         0x4E if (*(l as *const NMHDR)).code == -12 => {

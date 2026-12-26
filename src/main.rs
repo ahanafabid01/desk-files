@@ -28,9 +28,9 @@ pub struct App {
     pub h: H, pub theme: Theme, pub dpi: i32, pub list: H, side: H, addr: H, find: H, tip: H, btn: [H; 12],
     pub font: H, bold: H, pub small: H, glyph: H, tiny: H, pub card: H, plain: H,
     pub tabs: Vec<Tab>, pub tab: usize, pub items: Vec<Item>, pub rows: Vec<u32>, pub error: Option<String>, pub busy: bool, pub deep: bool, pub find_text: String,
-    pub sort: usize, pub down: bool, pub grid: bool, hidden: bool, pub cols: [i32; 4], pub pics: view::Pictures, pub cut: HashSet<String>, undo: Vec<Vec<(String, String)>>, pub dragging: bool, pub drop_row: Option<usize>,
+    pub sort: usize, pub down: bool, pub grid: bool, hidden: bool, pub cols: [i32; 4], pub pics: view::Pictures, pub cut: HashSet<String>, undo: Vec<Vec<(String, String)>>, pub dragging: bool, pub boxed: Option<(POINT, POINT)>, pub drop_row: Option<usize>,
     pick: Vec<String>, pub new: Option<(Instant, HashSet<String>, bool)>, fresh: bool, stale: bool, took: u32, stamp: u64, room: (u64, u64), sel: (usize, u64, bool), sel_asked: bool, watch: u32, last: H, pub quiet: bool, pub naming: bool,
-    pins: Vec<String>, spots: Vec<Spot>, side_at: usize, crumbs: Vec<(RECT, String, String)>, pub ask: Option<picker::Ask>, hot: H, over: Hit, pub keys: bool,
+    pins: Vec<String>, spots: Vec<Spot>, side_at: usize, side_hot: Option<usize>, crumbs: Vec<(RECT, String, String)>, pub ask: Option<picker::Ask>, hot: H, over: Hit, pub keys: bool,
 }
 
 static APP: AtomicIsize = AtomicIsize::new(0);
@@ -93,9 +93,9 @@ unsafe fn run(loc: String, select: Option<String>, ask: Option<picker::Ask>) {
         h: 0, theme: Theme::now(), dpi: GetDpiForSystem() as i32, list: 0, side: 0, addr: 0, find: 0, tip: 0, btn: [0; 12], font: 0, bold: 0, small: 0, glyph: 0, tiny: 0, card: 0, plain: 0,
         tabs: vec![Tab::new(loc)], tab: 0, items: vec![], rows: vec![], error: None, busy: false, deep: false, find_text: String::new(),
         sort: num("Sort").unwrap_or(0).min(3) as usize, down: num("Down") == Some(1), grid: num("Grid") == Some(1), hidden: num("Hidden").map_or(explorer, |v| v == 1), cols,
-        pics: Default::default(), cut: HashSet::new(), undo: vec![], dragging: false, drop_row: None, pick: select.into_iter().collect(), new: None, fresh: true, stale: false, took: 0, stamp: 0, room: (0, 0), sel: (0, 0, false), sel_asked: false, watch: 0, last: 0, quiet: false, naming: false,
+        pics: Default::default(), cut: HashSet::new(), undo: vec![], dragging: false, boxed: None, drop_row: None, pick: select.into_iter().collect(), new: None, fresh: true, stale: false, took: 0, stamp: 0, room: (0, 0), sel: (0, 0, false), sel_asked: false, watch: 0, last: 0, quiet: false, naming: false,
         pins: set.as_ref().and_then(|k| k.text("Pinned")).map(|p| p.split('|').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default(),
-        spots: vec![], side_at: usize::MAX, crumbs: vec![], ask, hot: 0, over: Hit::None, keys: false,
+        spots: vec![], side_at: usize::MAX, side_hot: None, crumbs: vec![], ask, hot: 0, over: Hit::None, keys: false,
     }));
     APP.store(a as *mut App as isize, Relaxed);
     let h = CreateWindowExW(0, c.name, wide(NAME).as_ptr(), 0x02CF_0000, -0x8000_0000, 0, px(1120), px(720), 0, 0, inst, null_mut());
@@ -494,10 +494,10 @@ unsafe fn more() {
     let loc = here().loc.clone();
     let (disk, tick) = (real(&loc), |on: bool| if on { 8 } else { 0 });
     let grey = |on: bool| if on { 0 } else { 1 };
-    let pinned = a.pins.contains(&loc);
+    let pinned = is_pinned(&loc);
     let mut l = vec![(1, "New tab\tCtrl+T", 0), (2, "New window\tCtrl+N", 0), (0, "", 0)];
     for (i, s) in SORTS.iter().enumerate() { l.push((10 + i, *s, tick(a.sort == i))); }
-    l.extend([(0, "", 0), (3, "Show hidden files\tCtrl+H", tick(a.hidden)), (4, if pinned { "Unpin this folder from the sidebar" } else { "Pin this folder to the sidebar" }, grey(loc != THIS_PC)), (5, "Open in Terminal", grey(disk)), (6, "Copy path", 0), (7, "Properties\tAlt+Enter", 0), (9, "Undo rename or move\tCtrl+Z", grey(!a.undo.is_empty())), (0, "", 0),
+    l.extend([(0, "", 0), (3, "Show hidden files\tCtrl+H", tick(a.hidden)), (4, if pinned { UNPIN } else { PIN }, grey(loc != THIS_PC)), (5, "Open in Terminal", grey(disk)), (6, "Copy path", 0), (7, "Properties\tAlt+Enter", 0), (9, "Undo rename or move\tCtrl+Z", grey(!a.undo.is_empty())), (0, "", 0),
         (8, "Use Desk Files instead of File Explorer", tick(replace::is_on()))]);
     if a.ask.is_some() { l.push((14, "Use the window from Windows this time", 0)); }
     match popup(&l, below(a.btn[MORE])) {
@@ -534,7 +534,7 @@ unsafe fn context(mut at: POINT) {
     let (dir, p) = (sel.len() == 1 && one.dir, one.path());
     let Some(g) = selection() else { return };
     let mut own = vec![];
-    if dir { own.extend([(1, "Open in new tab", 0), (2, if a.pins.contains(&p) { "Unpin from the sidebar" } else { "Pin to the sidebar" }, 0)]); }
+    if dir { own.extend([(1, "Open in new tab", 0), (2, if is_pinned(&p) { UNPIN } else { PIN }, 0)]); }
     if a.deep && sel.len() == 1 { own.push((3, "Go to its folder", 0)); }
     let packed = real(&loc) && sel.iter().all(|i| !a.items[*i].dir && unpack::is_archive(&a.items[*i].name));
     if packed { own.push((5, "Extract here", 0)); }
@@ -572,21 +572,32 @@ fn known(id: shell::GUID) -> Option<String> {
 }
 /// Collects the lines on another thread: asking an unplugged network drive for its name can take a while.
 unsafe fn spots() {
-    let (h, pins) = (app().h, app().pins.clone());
+    // Places pinned in version 1.2 and before, when the sidebar had a list of its own.
+    let old = std::mem::take(&mut app().pins);
+    if !old.is_empty() { if let Some(k) = Key::create(HKCU, SETTINGS) { k.set_text("Pinned", ""); } }
+    spots_after(old.into_iter().map(|p| (p, true)).collect());
+}
+/// Pins or unpins first.
+unsafe fn spots_after(change: Vec<(String, bool)>) {
+    let h = app().h;
     std::thread::spawn(move || {
         OleInitialize(null_mut());
+        for (p, on) in change { shell::pin(&p, on); }
         let spot = |name: &str, loc: String, glyph: u16| Spot { name: name.into(), loc, glyph, pinned: false, free: 0, total: 0 };
         let mut v = vec![spot("This PC", THIS_PC.into(), 0xE7F4)];
         // Known folders can have been moved, for example to OneDrive, so Windows is asked where they are.
         let g = shell::GUID;
-        for (n, i, id) in [
+        let own: Vec<Spot> = [
             ("Desktop", 0xE8FC, g(0xB4BFCC3A, 0xDB2C, 0x424C, [0xB0, 0x29, 0x7F, 0xE9, 0x9A, 0x87, 0xC6, 0x41])), ("Downloads", 0xE896, g(0x374DE290, 0x123F, 0x4565, [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B])),
             ("Documents", 0xE8A5, g(0xFDD39AD0, 0x238F, 0x46AF, [0xAD, 0xB4, 0x6C, 0x85, 0x48, 0x03, 0x69, 0xC7])), ("Pictures", 0xE8B9, g(0x33E28130, 0x4E1E, 0x4676, [0x83, 0x5A, 0x98, 0x39, 0x5C, 0x3B, 0xC3, 0xBB])),
-            ("Music", 0xE8D6, g(0x4BD8D571, 0x6D19, 0x48D3, [0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43])), ("Videos", 0xE8B2, g(0x18989B1D, 0x99B5, 0x455B, [0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC]))] {
-            if let Some(p) = known(id).filter(|p| !p.is_empty()) { v.push(spot(n, p, i)); }
+            ("Music", 0xE8D6, g(0x4BD8D571, 0x6D19, 0x48D3, [0xBE, 0x97, 0x42, 0x22, 0x20, 0x08, 0x0E, 0x43])), ("Videos", 0xE8B2, g(0x18989B1D, 0x99B5, 0x455B, [0x84, 0x1C, 0xAB, 0x7C, 0x74, 0xE4, 0xDD, 0xFC]))]
+            .into_iter().filter_map(|(n, i, id)| known(id).filter(|p| !p.is_empty()).map(|p| spot(n, p, i))).collect();
+        v.push(spot("Quick access", String::new(), 0));
+        let pins = shell::pinned();
+        // Without a list from Windows, the usual folders.
+        if pins.is_empty() { v.extend(own); } else {
+            v.extend(pins.into_iter().map(|(n, p, _)| { let g = own.iter().find(|o| o.loc.eq_ignore_ascii_case(&p)).map_or(0xE8B7, |o| o.glyph); Spot { pinned: true, ..spot(&n, p, g) } }));
         }
-        if !pins.is_empty() { v.push(spot("Pinned", String::new(), 0)); }
-        for p in pins { let n = crumbs(&p, "").pop().map(|c| c.0).filter(|n| !n.is_empty()).or_else(|| shell::title(&p)).unwrap_or_default(); v.push(Spot { pinned: true, ..spot(&n, p, 0xE8B7) }); }
         v.push(spot("Drives", String::new(), 0));
         let drives = late!("kernel32.dll", GetLogicalDrives() -> u32).map_or(0, |f| f());
         for l in (0..26).filter(|l| drives >> l & 1 != 0) {
@@ -608,7 +619,7 @@ unsafe fn show_spots(v: Vec<Spot>) {
     SendMessageW(a.side, 0x184, 0, 0);
     for s in &v { SendMessageW(a.side, 0x180, 0, wide(&if s.total > 0 { format!("{}, {} free", s.name, size(s.free as f64)) } else { s.name.clone() }).as_ptr() as isize); }
     a.spots = v;
-    a.side_at = usize::MAX;
+    (a.side_at, a.side_hot) = (usize::MAX, None);
     side_select();
     SendMessageW(a.side, 0x197, top as usize, 0);
     SendMessageW(a.side, 0xB, 1, 0);
@@ -618,6 +629,7 @@ unsafe fn show_spots(v: Vec<Spot>) {
 unsafe fn side_select() {
     let a = app();
     let at = a.spots.iter().position(|s| s.loc.eq_ignore_ascii_case(&here().loc)).unwrap_or(usize::MAX);
+    if a.side_at != at { InvalidateRect(a.side, null(), 0); } // the list has already drawn the old line as it was
     a.side_at = at;
     SendMessageW(a.side, 0x186, at, 0);
 }
@@ -626,7 +638,16 @@ unsafe fn side_chosen() {
     let at = SendMessageW(a.side, 0x188, 0, 0);
     match a.spots.get(at as usize) { Some(s) if !s.loc.is_empty() => { if a.side_at != at as usize { let l = s.loc.clone(); go(&l); } } _ => { SendMessageW(a.side, 0x186, a.side_at, 0); } }
 }
-unsafe fn pin(loc: &str) { let a = app(); if let Some(i) = a.pins.iter().position(|p| p == loc) { a.pins.remove(i); } else { a.pins.push(loc.into()); } save(); spots(); }
+const PIN: &str = "Pin to Quick access"; const UNPIN: &str = "Unpin from Quick access";
+fn is_pinned(loc: &str) -> bool { app().spots.iter().any(|s| s.pinned && s.loc.eq_ignore_ascii_case(loc)) }
+unsafe fn pin(loc: &str) { spots_after(vec![(loc.into(), !is_pinned(loc))]); }
+/// The line under the mouse.
+unsafe fn side_over(to: Option<usize>) {
+    let a = app();
+    if a.side_hot == to { return; }
+    for i in [std::mem::replace(&mut a.side_hot, to), to].into_iter().flatten() { let mut r = RECT::default(); SendMessageW(a.side, 0x198, i, &mut r as *mut RECT as isize); InvalidateRect(a.side, &r, 0); }
+    if to.is_some() { SetTimer(a.h, HOVER, 100, null_mut()); }
+}
 unsafe fn side_at(pt: POINT) -> Option<usize> { let r = SendMessageW(app().side, 0x1A9, 0, (pt.y as isize) << 16 | pt.x as isize & 0xFFFF); (r >> 16 == 0).then_some(r as usize).filter(|i| app().spots.get(*i).is_some_and(|s| !s.loc.is_empty())) }
 unsafe fn side_menu(mut at: POINT) {
     let a = app();
@@ -636,7 +657,7 @@ unsafe fn side_menu(mut at: POINT) {
     let Some(s) = a.spots.get(i) else { return };
     let (loc, pinned) = (s.loc.clone(), s.pinned);
     let mut l = vec![(1, "Open in new tab", 0), (2, "Open in new window", 0)];
-    if pinned { l.push((3, "Unpin from the sidebar", 0)); }
+    if loc != THIS_PC { l.push((3, if pinned { UNPIN } else { PIN }, 0)); }
     l.push((0, "", 0));
     let m = fill_menu(&l);
     let r = Pidl::parse(&loc).and_then(|p| p.item()).map(|f| (shell::menu(&f, false, a.h, at, m, false), f));
@@ -944,7 +965,8 @@ unsafe fn spot(d: &DRAWITEMSTRUCT) {
             let g = Gfx::on(dc);
             if focus { g.round(b, px(5) as f32, t.accent, 255); }
             let n = if focus { px(2) } else { 0 };
-            if on || focus { g.round(RECT { l: b.l + n, t: b.t + n, r: b.r - n, b: b.b - n }, px(5) as f32, if on { t.hover } else { t.back }, 255); }
+            let hot = a.side_hot == Some(d.item as usize);
+            if on || focus || hot { g.round(RECT { l: b.l + n, t: b.t + n, r: b.r - n, b: b.b - n }, px(5) as f32, if on { t.hover } else if hot { t.card } else { t.back }, 255); }
             if on { g.round(RECT { l: b.l, t: r.b / 2 - px(8), r: b.l + px(3), b: r.b / 2 + px(8) }, px(2) as f32, t.accent, 255); }
         }
         icon(dc, s.glyph, RECT { l: px(12), r: px(36), ..r }, a.glyph, if on { t.accent } else { t.dim });
@@ -963,7 +985,6 @@ fn save() {
     put("Window", &[p.rc.l, p.rc.t, p.rc.r, p.rc.b, if unsafe { IsZoomed(a.h) } != 0 { 3 } else { 1 }]);
     put("Columns", &std::array::from_fn::<i32, 4, _>(|i| view::width(a.list, i) * 96 / a.dpi));
     for (n, v) in [("Sort", a.sort as u32), ("Down", a.down as u32), ("Grid", a.grid as u32), ("Hidden", a.hidden as u32)] { k.set_number(n, v); }
-    k.set_text("Pinned", &a.pins.join("|"));
 }
 
 unsafe fn over(h: Hit) { let a = app(); if a.over != h { a.over = h; InvalidateRect(a.h, null(), 0); } }
@@ -1042,6 +1063,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             }
             let hot = if a.btn.contains(&(w as H)) || a.ask.as_ref().is_some_and(|k| w as H == k.ok || w as H == k.cancel) { w as H } else { 0 };
             if hot != a.hot { for b in [a.hot, hot] { if b != 0 { InvalidateRect(b, null(), 0); } } a.hot = hot; if hot != 0 { SetTimer(h, HOVER, 100, null_mut()); } }
+            side_over(if w as H == a.side { let mut p = POINT::default(); GetCursorPos(&mut p); ScreenToClient(a.side, &mut p); side_at(p) } else { None });
             DefWindowProcW(h, m, w, l)
         }
         0x113 if w == RELOAD => { if !a.busy && !a.naming && !a.dragging { load(false); } 0 } // otherwise it comes round again
@@ -1050,8 +1072,8 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
         0x113 if w == LOOK => { look(); 0 }
         0x113 => {
             let (mut p, mut r) = (POINT::default(), RECT::default());
-            GetCursorPos(&mut p); GetWindowRect(a.hot, &mut r);
-            if a.hot == 0 || !inside(&r, p) { let old = std::mem::take(&mut a.hot); if old != 0 { InvalidateRect(old, null(), 0); } KillTimer(h, HOVER); }
+            GetCursorPos(&mut p); GetWindowRect(if a.hot != 0 { a.hot } else { a.side }, &mut r);
+            if a.hot == 0 && a.side_hot.is_none() || !inside(&r, p) { let old = std::mem::take(&mut a.hot); if old != 0 { InvalidateRect(old, null(), 0); } side_over(None); KillTimer(h, HOVER); }
             0
         }
         // Coming back from another window, the cursor is where it was.

@@ -1,5 +1,15 @@
 # Changelog
 
+## 1.2.1
+
+- Drag selection: draw a box from the empty part of any line, not only from below the list. Shift adds to the selection, Ctrl turns it around,
+  and the list scrolls at the edges. Dragging a name still takes the file along.
+- Quick access: the sidebar shows the folders pinned in Windows. "Pin to Quick access" and "Unpin from Quick access" are in the right-click
+  menu and in the ⋯ menu, and change the same list File Explorer uses.
+- The line under the mouse is clearly marked, in the sidebar too, and a click selects at once.
+- Fixed: after scrolling to the end of a long folder, a shorter one could look empty or start halfway down the window.
+- Fixed: places opened earlier stayed marked in the sidebar.
+
 ## 1.2.0
 
 - The Open, Save and Select folder windows inside other programs are Desk Files too, for example when you attach a file in a browser or open a

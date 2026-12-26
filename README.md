@@ -15,7 +15,7 @@
 
 ## Features
 
-- **Tabs**, an address bar you can click or type in, and a sidebar with your folders, drives and pinned places.
+- **Tabs**, an address bar you can click or type in, and a sidebar with your Quick access folders and drives.
 - **Details or pictures**, with the previews Windows makes.
 - **Search:** filters the folder as you type; Enter also looks in the folders inside. Patterns such as `*.jpg` work.
 - **The full right-click menu**, including what your other programs add to it.
