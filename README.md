@@ -70,8 +70,12 @@ account's settings, and turning it off or uninstalling puts them back.
 Windows has no setting for that last kind. A small helper (`DeskFiles.exe --watch`) starts when you sign in, notices when a File Explorer
 window opens, opens the same place in Desk Files and closes the other window. You may see it for a moment.
 
-Some things stay with Windows: the desktop and taskbar, which are part of `explorer.exe`, the Open and Save windows inside other programs,
-and Control Panel.
+The helper does the same for the **Open, Save and Select folder windows inside other programs**, such as attaching a file in a browser. It hides
+the window from Windows, shows Desk Files, and puts your choice into the hidden window, so the program gets it the usual way. For the other
+window, choose **Use the window from Windows this time** in the ⋯ menu.
+
+Some things stay with Windows: the desktop and taskbar, which are part of `explorer.exe`, Control Panel, and Open and Save windows that have
+extra options (such as the encoding in Notepad), have the old design, or belong to a program that runs as administrator.
 
 ## Build from source
 
@@ -95,6 +99,7 @@ This runs the tests and creates `DeskFiles.exe` and `DeskFilesSetup.exe`.
 | [`src/shell.rs`](src/shell.rs) | Everything done through Windows: menus, copying, dragging, previews |
 | [`src/replace.rs`](src/replace.rs) | Opens folders here instead of in File Explorer, and undoes it |
 | [`src/fast.rs`](src/fast.rs), [`src/unpack.rs`](src/unpack.rs) | Copies many files at once; extracts archives |
+| [`src/picker.rs`](src/picker.rs) | The Open, Save and Select folder windows of other programs |
 | [`src/takeover.rs`](src/takeover.rs), [`src/answer.rs`](src/answer.rs) | Takes over File Explorer windows; answers "Show in folder" |
 | [`src/win.rs`](src/win.rs) | The parts of the Windows API in use |
 | [`tools/setup.iss`](tools/setup.iss) | The installer |

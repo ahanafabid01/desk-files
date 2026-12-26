@@ -89,12 +89,15 @@ pub unsafe fn scale() {
 pub unsafe fn widths(dpi_from: i32) { let a = app(); for i in 0..4 { let w = width(a.list, i) * a.dpi / dpi_from; SendMessageW(a.list, 0x101E, i, w as isize); } }
 pub fn width(h: H, i: usize) -> i32 { unsafe { SendMessageW(h, 0x101D, i, 0) as i32 } }
 /// The name takes the space that is left.
-unsafe fn fit(h: H) {
+pub unsafe fn fit(h: H) {
     if app().grid { SendMessageW(h, 0x1016, 0, 0); return; }
     let mut r = RECT::default();
     GetClientRect(h, &mut r);
     let rest: i32 = (1..4).map(|i| width(h, i)).sum();
-    if r.r > 0 { SendMessageW(h, 0x101E, 0, (r.r - rest).max(px(180)) as isize); }
+    let w = (r.r - rest).max(px(180)) as isize;
+    // When the vertical scroll bar comes up, the list sometimes keeps a horizontal one that has nothing to scroll. A changed width removes it.
+    if r.r > 0 && GetWindowLongPtrW(h, -16) & 0x10_0000 != 0 { SendMessageW(h, 0x101E, 0, w - 1); }
+    if r.r > 0 { SendMessageW(h, 0x101E, 0, w); }
 }
 pub unsafe fn titles() {
     let a = app();

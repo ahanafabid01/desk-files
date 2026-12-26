@@ -1,9 +1,11 @@
 // Turns every folder window of File Explorer into a Desk Files window, also the ones other programs open: "Show in folder", a pinned
 // File Explorer icon, explorer.exe with a path. Runs as "DeskFiles.exe --watch" from sign-in while the replacement is on.
 //
+// Also the Open and Save windows inside other programs: picker.rs shows Desk Files for them.
+//
 // explorer.exe itself is also the desktop and the taskbar, so it is never stopped. Windows tells whoever asks about each new window
 // (the "shell hook"), so waiting takes no processor time. If anything goes wrong, the window is shown again as it was.
-use crate::{late, replace, shell::{self, NETWORK, RECYCLE_BIN, THIS_PC}, win::*};
+use crate::{late, picker, replace, shell::{self, NETWORK, RECYCLE_BIN, THIS_PC}, win::*};
 use std::{process::Command, ptr::{null, null_mut}, sync::{Mutex, atomic::{AtomicU32, Ordering::Relaxed}}, time::{Duration, Instant}};
 
 const CLASS: &str = "DeskFilesWatch";
@@ -32,6 +34,8 @@ pub unsafe fn run() {
     let h = CreateWindowExW(0x80, name.as_ptr(), name.as_ptr(), 0x8000_0000, 0, 0, 0, 0, 0, 0, inst, null_mut()); // never shown
     if let Some(f) = late!("user32.dll", RegisterWindowMessageW(*const u16) -> u32) { HOOK.store(f(wide("SHELLHOOK").as_ptr()), Relaxed); }
     if h == 0 || !late!("user32.dll", RegisterShellHookWindow(H) -> i32).is_some_and(|f| f(h) != 0) { return; }
+    // The shell hook does not tell about windows that belong to another one, such as dialog boxes. This tells when one comes to the front.
+    if let Some(f) = late!("user32.dll", SetWinEventHook(u32, u32, H, Event, u32, u32, u32) -> H) { f(3, 3, 0, front, 0, 0, 2); }
     // The ones that are open already.
     if let Some(next) = late!("user32.dll", FindWindowExW(H, H, *const u16, *const u16) -> H) {
         let (class, mut w, mut all) = (wide("CabinetWClass"), 0, vec![]);
@@ -51,17 +55,40 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
     }
 }
 
-unsafe fn visible(h: H) -> bool { late!("user32.dll", IsWindowVisible(H) -> i32).is_some_and(|f| f(h) != 0) }
+type Event = unsafe extern "system" fn(H, u32, H, i32, i32, u32, u32);
+unsafe extern "system" fn front(_: H, _: u32, h: H, _: i32, _: i32, _: u32, _: u32) {
+    if class(h) != "#32770" || !first(h) { return; }
+    std::thread::spawn(move || {
+        // The first one of a program can take a second or more to fill. Any other dialog box is looked at a few times and left alone.
+        let start = Instant::now();
+        OleInitialize(null_mut());
+        while !picker::is_one(h) || picker::read(h).is_none() {
+            if start.elapsed() > Duration::from_secs(6) || !exists(h) { return; }
+            std::thread::sleep(Duration::from_millis(15) + start.elapsed() / 20);
+        }
+        while !visible(h) && exists(h) && start.elapsed() < Duration::from_secs(8) { std::thread::sleep(Duration::from_millis(5)); }
+        show(h, 0);
+        let ok = std::env::current_exe().and_then(|me| Command::new(me).arg("--pick").arg(h.to_string()).status()).is_ok_and(|s| s.success());
+        if !ok && exists(h) { show(h, 5); to_front(h); }
+    });
+}
+
+pub unsafe fn visible(h: H) -> bool { late!("user32.dll", IsWindowVisible(H) -> i32).is_some_and(|f| f(h) != 0) }
 unsafe fn exists(h: H) -> bool { late!("user32.dll", IsWindow(H) -> i32).is_some_and(|f| f(h) != 0) }
-unsafe fn show(h: H, how: i32) { if let Some(f) = late!("user32.dll", ShowWindowAsync(H, i32) -> i32) { f(h, how); } }
+/// Windows only lets a program come to the front that has just had input, so this gives it some that does nothing.
+pub unsafe fn to_front(h: H) { late!("user32.dll", SendInput(u32, *const [u64; 5], i32) -> u32).map(|f| f(1, &[0; 5], 40)); SetForegroundWindow(h); }
+pub unsafe fn show(h: H, how: i32) { if let Some(f) = late!("user32.dll", ShowWindowAsync(H, i32) -> i32) { f(h, how); } }
 
 pub unsafe fn class(h: H) -> String { let mut b = [0u16; 32]; late!("user32.dll", GetClassNameW(H, *mut u16, i32) -> i32).map(|f| f(h, b.as_mut_ptr(), 32)); narrow(&b) }
-unsafe fn new_window(h: H) {
-    if class(h) != "CabinetWClass" { return; }
+/// Whether this window has not come up before.
+unsafe fn first(h: H) -> bool {
     let mut seen = SEEN.lock().unwrap();
     seen.retain(|w| exists(*w));
-    if seen.contains(&h) { return; }
-    seen.push(h);
+    !seen.contains(&h) && { seen.push(h); true }
+}
+unsafe fn new_window(h: H) {
+    if class(h) != "CabinetWClass" { return; }
+    if !first(h) { return; }
     show(h, 0);
     std::thread::spawn(move || {
         OleInitialize(null_mut());

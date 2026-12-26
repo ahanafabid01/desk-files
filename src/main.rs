@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 // Desk Files: a file manager for Windows. This file is the window; view.rs draws the list, folder.rs reads folders and
 // shell.rs asks Windows to do the actual copying, moving and deleting.
-mod answer; mod draw; mod fast; mod folder; mod replace; mod shell; mod takeover; mod unpack; mod view; mod win;
+mod answer; mod draw; mod fast; mod folder; mod picker; mod replace; mod shell; mod takeover; mod unpack; mod view; mod win;
 
 use draw::*;
 use folder::{crumbs, Item};
@@ -30,7 +30,7 @@ pub struct App {
     pub tabs: Vec<Tab>, pub tab: usize, pub items: Vec<Item>, pub rows: Vec<u32>, pub error: Option<String>, pub busy: bool, pub deep: bool, pub find_text: String,
     pub sort: usize, pub down: bool, pub grid: bool, hidden: bool, pub cols: [i32; 4], pub pics: view::Pictures, pub cut: HashSet<String>, undo: Vec<Vec<(String, String)>>, pub dragging: bool, pub drop_row: Option<usize>,
     pick: Vec<String>, pub new: Option<(Instant, HashSet<String>, bool)>, fresh: bool, stale: bool, took: u32, stamp: u64, room: (u64, u64), sel: (usize, u64, bool), sel_asked: bool, watch: u32, last: H, pub quiet: bool, pub naming: bool,
-    pins: Vec<String>, spots: Vec<Spot>, side_at: usize, crumbs: Vec<(RECT, String, String)>, hot: H, over: Hit, pub keys: bool,
+    pins: Vec<String>, spots: Vec<Spot>, side_at: usize, crumbs: Vec<(RECT, String, String)>, pub ask: Option<picker::Ask>, hot: H, over: Hit, pub keys: bool,
 }
 
 static APP: AtomicIsize = AtomicIsize::new(0);
@@ -56,19 +56,25 @@ fn main() {
             std::process::exit(r.is_err() as i32);
         }
         if has("--watch") { takeover::run(); return; }
+        if has("--pick") {
+            OleInitialize(null_mut());
+            // The helper shows the window from Windows again if this does not end well.
+            let Some(ask) = args.last().and_then(|a| a.parse().ok()).and_then(|h| picker::read(h)) else { std::process::exit(3) };
+            return run(ask.at.clone(), None, Some(ask));
+        }
         takeover::ensure();
         OleInitialize(null_mut());
         // "--select <file>" or Explorer's own "/select,<file>" opens the folder with that file selected.
         let all = args.join(" ");
         let select = all.strip_prefix("--select ").or(all.strip_prefix("/select,")).map(|p| folder::tidy(p, THIS_PC));
         let loc = select.as_ref().and_then(|p| folder::parent(p)).or_else(|| args.first().filter(|a| !a.starts_with("--")).map(|_| folder::tidy(&all, THIS_PC)).filter(|p| !p.is_empty())).unwrap_or(THIS_PC.into());
-        run(loc, select);
+        run(loc, select, None);
     }
 }
 
 pub fn say(h: H, t: &str) { unsafe { MessageBoxW(h, wide(t).as_ptr(), wide(NAME).as_ptr(), 0x30); } }
 
-unsafe fn run(loc: String, select: Option<String>) {
+unsafe fn run(loc: String, select: Option<String>, ask: Option<picker::Ask>) {
     InitCommonControlsEx(&[8, 0x1 | 0x4]);
     if let Some(f) = late_ordinal("uxtheme.dll", 135) { std::mem::transmute::<Ptr, unsafe extern "system" fn(i32) -> i32>(f)(1); }
     let busy = shell::busy();
@@ -89,7 +95,7 @@ unsafe fn run(loc: String, select: Option<String>) {
         sort: num("Sort").unwrap_or(0).min(3) as usize, down: num("Down") == Some(1), grid: num("Grid") == Some(1), hidden: num("Hidden").map_or(explorer, |v| v == 1), cols,
         pics: Default::default(), cut: HashSet::new(), undo: vec![], dragging: false, drop_row: None, pick: select.into_iter().collect(), new: None, fresh: true, stale: false, took: 0, stamp: 0, room: (0, 0), sel: (0, 0, false), sel_asked: false, watch: 0, last: 0, quiet: false, naming: false,
         pins: set.as_ref().and_then(|k| k.text("Pinned")).map(|p| p.split('|').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default(),
-        spots: vec![], side_at: usize::MAX, crumbs: vec![], hot: 0, over: Hit::None, keys: false,
+        spots: vec![], side_at: usize::MAX, crumbs: vec![], ask, hot: 0, over: Hit::None, keys: false,
     }));
     APP.store(a as *mut App as isize, Relaxed);
     let h = CreateWindowExW(0, c.name, wide(NAME).as_ptr(), 0x02CF_0000, -0x8000_0000, 0, px(1120), px(720), 0, 0, inst, null_mut());
@@ -97,7 +103,15 @@ unsafe fn run(loc: String, select: Option<String>) {
 
     // Back where it was, as long as that place is still on a screen. A second window goes beside the first.
     let mut show = 1;
-    if let [l, t, r, b, s] = ints("Window")[..] {
+    if let Some(ask) = &a.ask {
+        // Over the program that asked
+        let (mut o, mut c) = (RECT::default(), RECT::default());
+        if ask.back == 0 || GetWindowRect(ask.back, &mut o) == 0 || o.r - o.l < px(300) { GetWindowRect(ask.dlg, &mut o); }
+        let (w, hh) = (px(980), px(640));
+        c.l = (o.l + o.r - w) / 2; c.t = ((o.t + o.b - hh) / 2).max(0);
+        SetWindowPos(h, 0, c.l, c.t, w, hh, 0x14);
+        SetTimer(h, picker::TICK, 100, null_mut());
+    } else if let [l, t, r, b, s] = ints("Window")[..] {
         let n = if other != 0 { px(28) } else { 0 };
         let p = WINDOWPLACEMENT { len: 44, rc: RECT { l: l + n, t: t + n, r: r + n, b: b + n }, ..Default::default() };
         if r - l >= 300 && b - t >= 200 && MonitorFromRect(&p.rc, 0) != 0 { SetWindowPlacement(h, &p); if s == 3 { show = 3; } }
@@ -107,9 +121,9 @@ unsafe fn run(loc: String, select: Option<String>) {
     load(true);
     SetTimer(h, LOOK, 1000, null_mut());
     ShowWindow(h, show);
-    SetForegroundWindow(h);
-    SetFocus(a.list);
-    if a.pick.is_empty() && real(&here().loc) { answer::start(h, &here().loc); SetTimer(h, ANSWER, 10_000, null_mut()); }
+    if a.ask.is_some() { takeover::to_front(h); } else { SetForegroundWindow(h); }
+    SetFocus(match &a.ask { Some(k) if k.kind == picker::Kind::Save => { let n = get_text(k.edit); let stem = n.rfind('.').map_or(n.as_str(), |i| &n[..i]).encode_utf16().count(); SendMessageW(k.edit, 0xB1, 0, stem as isize); k.edit } _ => a.list });
+    if a.ask.is_none() && a.pick.is_empty() && real(&here().loc) { answer::start(h, &here().loc); SetTimer(h, ANSWER, 10_000, null_mut()); }
 
     let mut m = MSG::default();
     while GetMessageW(&mut m, 0, 0, 0) > 0 {
@@ -215,7 +229,8 @@ unsafe fn ask_select(p: String, only: bool) {
 unsafe fn filter(fresh: bool, pick: &[String]) {
     let a = app();
     let f = if a.deep { "" } else { a.find_text.as_str() };
-    a.rows = a.items.iter().enumerate().filter(|(_, i)| f.is_empty() || folder::matches(&i.name, f)).map(|(n, _)| n as u32).collect();
+    let fits = a.ask.as_ref().map(|k| k.fits());
+    a.rows = a.items.iter().enumerate().filter(|(_, i)| fits.as_ref().is_none_or(|k| k(i))).filter(|(_, i)| f.is_empty() || folder::matches(&i.name, f)).map(|(n, _)| n as u32).collect();
     view::show(fresh, pick);
     selection_changed();
 }
@@ -224,7 +239,7 @@ unsafe fn filter(fresh: bool, pick: &[String]) {
 unsafe fn label() {
     let a = app();
     let t = here();
-    SetWindowTextW(a.h, wide(&format!("{} - {NAME}", t.title)).as_ptr());
+    SetWindowTextW(a.h, wide(&match &a.ask { Some(k) => format!("{} - {NAME}", k.title), None => format!("{} - {NAME}", t.title) }).as_ptr());
     let (some, one, disk) = (a.sel.0 > 0, a.sel.0 == 1, real(&t.loc));
     let bin = t.loc == shell::RECYCLE_BIN;
     for (b, on) in [(BACK, !t.back.is_empty()), (FORWARD, !t.forward.is_empty()), (UP, folder::parent(&t.loc).is_some()), (NEW, disk && a.error.is_none()), (CUT, some && !a.sel.2), (COPY, some), (PASTE, disk && a.error.is_none()), (RENAME, one && !bin), (DELETE, some && !a.sel.2)] {
@@ -321,6 +336,7 @@ unsafe fn found(turn: usize, v: Vec<Item>, end: bool) {
     a.rows = (0..a.items.len() as u32).collect();
     if end { a.busy = false; }
     SendMessageW(a.list, 0x102F, a.rows.len(), 2);
+    if !a.grid { view::fit(a.list); }
     if first && !a.rows.is_empty() { view::state(0, 1, 1); }
     InvalidateRect(a.list, null(), 0);
     InvalidateRect(a.h, null(), 0);
@@ -371,6 +387,11 @@ unsafe fn archive(ext: &str) -> bool {
 pub unsafe fn open_selected() {
     let a = app();
     let sel = view::selected();
+    if let Some(k) = &a.ask {
+        // Folders are opened, files are the answer.
+        if let [one] = sel[..] { let i = &a.items[one]; if i.dir { let p = i.path(); go(&p); if k.kind == picker::Kind::Folder { SetWindowTextW(k.edit, wide("").as_ptr()); } return; } }
+        return picked();
+    }
     if sel.len() > 15 { say(a.h, "Too many files are selected to open them all at once. Select 15 or fewer."); return; }
     let (mut folders, mut files) = (vec![], vec![]);
     for i in sel {
@@ -384,6 +405,17 @@ pub unsafe fn open_selected() {
     for (p, id) in files { match id.and_then(|i| shell::group(&[i])) { Some(g) => { shell::open_default(&g, a.h); } None => run_file(&p) } }
     for f in folders.iter().skip(1) { new_tab(f, false); }
     if let Some(f) = folders.first() { go(f); }
+}
+
+/// With a folder selected and no name typed, the button opens the folder, as in Windows.
+unsafe fn picked_or_open() {
+    let a = app();
+    if a.ask.as_ref().is_some_and(|k| k.kind != picker::Kind::Folder && get_text(k.edit).trim().is_empty()) { open_selected(); } else { picked(); }
+}
+/// The button at the bottom when another program asks for a file.
+unsafe fn picked() {
+    let (Some(k), at) = (&mut app().ask, here().loc.clone()) else { return };
+    if let Some(folder) = k.accept(&at) { SetWindowTextW(k.edit, wide("").as_ptr()); go(&folder); }
 }
 
 unsafe fn command(b: usize) {
@@ -467,10 +499,12 @@ unsafe fn more() {
     for (i, s) in SORTS.iter().enumerate() { l.push((10 + i, *s, tick(a.sort == i))); }
     l.extend([(0, "", 0), (3, "Show hidden files\tCtrl+H", tick(a.hidden)), (4, if pinned { "Unpin this folder from the sidebar" } else { "Pin this folder to the sidebar" }, grey(loc != THIS_PC)), (5, "Open in Terminal", grey(disk)), (6, "Copy path", 0), (7, "Properties\tAlt+Enter", 0), (9, "Undo rename or move\tCtrl+Z", grey(!a.undo.is_empty())), (0, "", 0),
         (8, "Use Desk Files instead of File Explorer", tick(replace::is_on()))]);
+    if a.ask.is_some() { l.push((14, "Use the window from Windows this time", 0)); }
     match popup(&l, below(a.btn[MORE])) {
         1 => new_tab(THIS_PC, true), 2 => new_window(&loc), 3 => toggle_hidden(), 4 => pin(&loc), 5 => terminal(), 6 => copy_text(&paths()), 7 => properties(), 9 => undo(),
         8 => if replace::is_on() { replace::turn_off(); } else if let Err(e) = replace::turn_on() { say(a.h, &e); },
         i @ 10..=13 => sort_by(i - 10),
+        14 => if let Some(k) = &mut a.ask { k.give_up(); },
         _ => {}
     }
 }
@@ -627,7 +661,8 @@ unsafe fn shortcut(k: i32, f: H) -> bool {
     let (ctrl, shift, alt) = (down(0x11), down(0x10), down(0x12));
     if !a.keys && matches!(k, 9 | 0x21..=0x28) { a.keys = true; InvalidateRect(a.list, null(), 0); InvalidateRect(a.h, null(), 0); }
     if a.naming { return false; }
-    let typing = f == a.addr || f == a.find;
+    let name = a.ask.as_ref().map_or(0, |k| k.edit);
+    let typing = f == a.addr || f == a.find || f == name && f != 0;
     let list = f == a.list;
     match k {
         0x25 if alt => step(true), 0x27 if alt => step(false), 0x26 if alt => up(),
@@ -652,6 +687,8 @@ unsafe fn shortcut(k: i32, f: H) -> bool {
         0x1B if f == a.addr => { ShowWindow(a.addr, 0); SetFocus(a.list); }
         0x1B if f == a.find || list && (a.deep || !a.find_text.is_empty()) => { let deep = a.deep; SetFocus(a.list); SetWindowTextW(a.find, wide("").as_ptr()); if deep { load(true); } }
         0x28 if f == a.find => { SetFocus(a.list); if view::selected().is_empty() { view::state(0, 3, 3); } }
+        0x0D if f == name && f != 0 => picked(),
+        0x1B if a.ask.is_some() => if let Some(k) = &mut a.ask { k.cancel(); },
         _ if typing => return false,
         0x0D if list => open_selected(),
         0x0D if f == a.side => { a.side_at = usize::MAX; side_chosen(); }
@@ -694,6 +731,17 @@ unsafe fn create(h: H) {
     for i in 4..12 { a.btn[i] = control("BUTTON", BUTTONS[i].0, 0x5001_000B, BTN + i); }
     a.side = control("LISTBOX", "Places", 0x5021_0151, SIDE);
     a.list = view::create(h, LIST);
+    if let Some(k) = &mut a.ask {
+        k.edit = control("EDIT", &k.name, 0x5001_0080, picker::NAME);
+        if let Some(f) = late!("shlwapi.dll", SHAutoComplete(H, u32) -> i32) { f(k.edit, 0xA000_0000); }
+        if !k.types.is_empty() {
+            k.list = control("COMBOBOX", "", 0x5021_0003, picker::TYPE);
+            for t in &k.types { SendMessageW(k.list, 0x143, 0, wide(t).as_ptr() as isize); }
+            SendMessageW(k.list, 0x14E, k.kind_at, 0);
+        }
+        k.ok = control("BUTTON", &k.button, 0x5001_000B, picker::OK);
+        k.cancel = control("BUTTON", "Cancel", 0x5001_000B, picker::CANCEL);
+    }
     a.tip = CreateWindowExW(8, wide("tooltips_class32").as_ptr(), null(), 0x8000_0003, 0, 0, 0, 0, h, 0, GetModuleHandleW(null()), null_mut());
     for i in 0..12 { tip(i, 0x432); }
     if let Some(f) = late!("shlwapi.dll", SHAutoComplete(H, u32) -> i32) { f(a.addr, 0x1000_0020); }
@@ -713,7 +761,7 @@ unsafe fn fonts() {
     // Windows 11 has the first icon font, Windows 10 the second.
     let face = if std::path::Path::new(r"C:\Windows\Fonts\SegoeIcons.ttf").exists() { "Segoe Fluent Icons" } else { "Segoe MDL2 Assets" };
     a.glyph = new(16, 400, face); a.tiny = new(10, 400, face);
-    for c in [a.addr, a.find, a.list, a.side, a.tip] { SendMessageW(c, 0x30, a.font as usize, 1); }
+    for c in [a.addr, a.find, a.list, a.side, a.tip].into_iter().chain(a.ask.iter().flat_map(|k| [k.edit, k.list])) { SendMessageW(c, 0x30, a.font as usize, 1); }
 }
 
 pub unsafe fn dark(h: H, on: bool) {
@@ -730,7 +778,7 @@ unsafe fn colours() {
     view::colours(a.list, &t);
     dark(a.side, t.dark); dark(a.tip, t.dark);
     let look = wide(if t.dark { "DarkMode_CFD" } else { "CFD" });
-    if let Some(f) = late!("uxtheme.dll", SetWindowTheme(H, *const u16, *const u16) -> i32) { f(a.find, look.as_ptr(), null()); f(a.addr, look.as_ptr(), null()); }
+    if let Some(f) = late!("uxtheme.dll", SetWindowTheme(H, *const u16, *const u16) -> i32) { f(a.find, look.as_ptr(), null()); f(a.addr, look.as_ptr(), null()); if let Some(k) = &a.ask { f(k.edit, look.as_ptr(), null()); f(k.list, look.as_ptr(), null()); } }
     InvalidateRect(a.h, null(), 1);
 }
 
@@ -738,7 +786,8 @@ fn client() -> RECT { let mut r = RECT::default(); unsafe { GetClientRect(app().
 /// The tabs only take space when there is more than one.
 fn top() -> i32 { if app().tabs.len() > 1 { px(40) } else { 0 } }
 fn side_width() -> i32 { px(216) }
-fn status_height() -> i32 { px(30) }
+fn status_height() -> i32 { px(if app().ask.is_some() { 30 + 52 } else { 30 }) }
+fn name_box() -> RECT { let r = client(); let k = app().ask.as_ref(); RECT { l: px(20) + k.map_or(0, |k| measure(&k.label, app().font)), t: r.b - px(50), r: r.r - px(12) - 2 * px(112) - if k.is_some_and(|k| k.list != 0) { px(228) } else { 0 }, b: r.b - px(14) } }
 fn find_box() -> RECT { let (r, y) = (client(), top() + px(8)); let w = px(240).min(r.r / 4); RECT { l: r.r - px(12) - w, t: y, r: r.r - px(12), b: y + px(36) } }
 fn addr_box() -> RECT { let f = find_box(); RECT { l: px(12) + 4 * px(40), r: f.l - px(8), ..f } }
 fn tab_box(i: usize) -> RECT { let a = app(); let w = ((client().r - px(60)) / a.tabs.len() as i32).min(px(220)); RECT { l: px(8) + i as i32 * w, t: px(4), r: px(4) + (i as i32 + 1) * w, b: px(38) } }
@@ -762,6 +811,14 @@ unsafe fn layout() {
     let s = r.b - status_height();
     mv(a.side, px(4), y, side_width() - px(8), s - y);
     mv(a.list, side_width(), y, r.r - side_width(), s - y);
+    if let Some(k) = &a.ask {
+        let b = name_box();
+        mv(k.edit, b.l + px(10), b.t + px(9), b.r - b.l - px(20), px(19));
+        SendMessageW(k.list, 0x153, usize::MAX, px(30) as isize);
+        mv(k.list, b.r + px(8), b.t, px(220), px(300));
+        mv(k.ok, r.r - px(12) - 2 * px(112) + px(8), b.t, px(104), px(36));
+        mv(k.cancel, r.r - px(12) - px(104), b.t, px(104), px(36));
+    }
     InvalidateRect(a.h, null(), 0);
 }
 
@@ -825,7 +882,12 @@ unsafe fn paint(dc: H) {
     field(dc, b, f == a.find);
     icon(dc, 0xE721, RECT { l: b.l + px(6), r: b.l + px(32), ..b }, a.glyph, t.dim);
 
-    let s = RECT { l: side_width() + px(12), t: r.b - status_height(), r: r.r - px(16), b: r.b };
+    if let Some(k) = &a.ask {
+        let b = name_box();
+        text(dc, &k.label, RECT { l: px(12), r: b.l, ..b }, a.font, t.dim, LEFT);
+        field(dc, b, f == k.edit);
+    }
+    let s = RECT { l: side_width() + px(12), t: r.b - status_height(), r: r.r - px(16), b: r.b - status_height() + px(30) };
     let many = |n: usize| if n == 1 { "1 item".to_string() } else { format!("{n} items") };
     let mut left = if a.busy && a.items.is_empty() { if a.deep { "Searching...".into() } else { "Loading...".into() } } else { many(a.rows.len()) };
     if a.deep && !a.busy && a.items.len() >= folder::MOST { left += " (the first ones found)"; } else if a.deep && a.busy && !a.items.is_empty() { left += ", still searching"; }
@@ -837,6 +899,18 @@ unsafe fn paint(dc: H) {
 
 unsafe fn button(d: &DRAWITEMSTRUCT) {
     let a = app();
+    if let Some(k) = a.ask.as_ref().filter(|_| d.id as usize >= picker::OK) {
+        let (t, main) = (a.theme, d.id as usize == picker::OK);
+        let (down, focus) = (d.state & 1 != 0, d.state & 0x10 != 0 && a.keys);
+        let over = a.hot == d.hwnd;
+        buffered(d.dc, d.rc, |dc| {
+            fill(dc, &d.rc, t.back);
+            let (edge, face) = if main { (t.accent, mix(t.accent, t.back, if down { 0.3 } else if over { 0.15 } else { 0.0 })) } else { (t.line, if down { t.line } else if over { t.hover } else { t.card }) };
+            { let g = Gfx::on(dc); g.round(d.rc, px(6) as f32, if focus { t.ink } else { edge }, 255); let n = if focus { px(2) } else { 1 }; g.round(RECT { l: n, t: n, r: d.rc.r - n, b: d.rc.b - n }, px(5) as f32, face, 255); }
+            text(dc, if main { &k.button } else { "Cancel" }, d.rc, a.font, if main { t.back } else { t.ink }, CENTER);
+        });
+        return;
+    }
     let (t, id) = (a.theme, d.id as usize - BTN);
     let (down, off, focus) = (d.state & 1 != 0, d.state & 4 != 0, d.state & 0x10 != 0 && a.keys);
     let hot = a.hot == d.hwnd && !off;
@@ -916,6 +990,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             a.sel_asked = false;
             let s = view::selected();
             a.sel = (s.len(), s.iter().map(|i| &a.items[*i]).filter(|i| !i.dir).map(|i| i.size).sum(), s.iter().any(|i| a.items[*i].total > 0));
+            if let Some(k) = &a.ask { k.selected(&s.iter().map(|i| &a.items[*i]).collect::<Vec<_>>(), a.deep); }
             label();
             0
         }
@@ -924,7 +999,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
         0x14 => 1,
         0xF => { let mut p: PAINTSTRUCT = std::mem::zeroed(); let dc = BeginPaint(h, &mut p); buffered(dc, client(), |dc| paint(dc)); EndPaint(h, &p); 0 }
         0x133 | 0x138 => { SetTextColor(w as H, a.theme.ink); SetBkColor(w as H, a.theme.card); a.card }
-        0x134 => a.plain,
+        0x134 => { SetTextColor(w as H, a.theme.ink); SetBkColor(w as H, a.theme.back); a.plain }
         0x2B => { let d = &*(l as *const DRAWITEMSTRUCT); if d.kind == 4 { button(d); } else { spot(d); } 1 }
         0x2C => { (*(l as *mut MEASUREITEMSTRUCT)).h = px(36) as u32; 1 }
         0x4E => view::notify(l),
@@ -932,6 +1007,10 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             match (w & 0xFFFF, w >> 16) {
                 (i, 0) if (BTN..BTN + 12).contains(&i) => { command(i - BTN); if GetFocus() == a.btn[i - BTN] && !a.keys { SetFocus(a.list); } }
                 (SIDE, 1) => side_chosen(),
+                (picker::OK, 0) => picked_or_open(),
+                (picker::CANCEL, 0) => if let Some(k) = &mut a.ask { k.cancel(); },
+                (picker::TYPE, 1) => { if let Some(k) = &mut a.ask { let i = SendMessageW(k.list, 0x147, 0, 0).max(0) as usize; k.choose_type(i); } filter(false, &[]); }
+                (picker::NAME, 0x100 | 0x200) => { InvalidateRect(h, null(), 0); }
                 (FIND, 0x300) => {
                     let s = get_text(a.find).trim().to_lowercase();
                     if s != a.find_text { a.find_text = s; if a.deep { a.deep = false; view::titles(); load(false); } let p: Vec<String> = view::selected().iter().map(|i| a.items[*i].path()).collect(); filter(false, &p); }
@@ -961,12 +1040,13 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
                 if let Some(f) = late!("user32.dll", SetCursor(H) -> H) { f(LoadCursorW(0, 32513)); }
                 return 1;
             }
-            let hot = if a.btn.contains(&(w as H)) { w as H } else { 0 };
+            let hot = if a.btn.contains(&(w as H)) || a.ask.as_ref().is_some_and(|k| w as H == k.ok || w as H == k.cancel) { w as H } else { 0 };
             if hot != a.hot { for b in [a.hot, hot] { if b != 0 { InvalidateRect(b, null(), 0); } } a.hot = hot; if hot != 0 { SetTimer(h, HOVER, 100, null_mut()); } }
             DefWindowProcW(h, m, w, l)
         }
         0x113 if w == RELOAD => { if !a.busy && !a.naming && !a.dragging { load(false); } 0 } // otherwise it comes round again
         0x113 if w == ANSWER => { KillTimer(h, ANSWER); answer::stop(); 0 }
+        0x113 if w == picker::TICK => { if let Some(k) = &mut a.ask { k.tick(); } 0 }
         0x113 if w == LOOK => { look(); 0 }
         0x113 => {
             let (mut p, mut r) = (POINT::default(), RECT::default());
@@ -977,6 +1057,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
         // Coming back from another window, the cursor is where it was.
         6 => { if w & 0xFFFF == 0 { a.last = GetFocus(); } DefWindowProcW(h, m, w, l) }
         7 => { SetFocus(if a.last != 0 && a.last != h && late!("user32.dll", IsWindowVisible(H) -> i32).is_some_and(|f| f(a.last) != 0) { a.last } else { a.list }); 0 }
+        0x10 if a.ask.is_some() => { if let Some(k) = &mut a.ask { k.cancel(); } 0 }
         0x1A => { colours(); 0 }
         0x2E0 => {
             let old = std::mem::replace(&mut a.dpi, (w & 0xFFFF) as i32);
@@ -987,7 +1068,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             layout();
             0
         }
-        2 => { answer::stop(); TURN.fetch_add(1, Relaxed); shell::unwatch(a.watch); save(); PostQuitMessage(0); 0 }
+        2 => { answer::stop(); TURN.fetch_add(1, Relaxed); shell::unwatch(a.watch); if a.ask.is_none() { save(); } PostQuitMessage(0); 0 }
         _ => DefWindowProcW(h, m, w, l),
     }
 }

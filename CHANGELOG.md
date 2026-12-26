@@ -1,5 +1,12 @@
 # Changelog
 
+## 1.2.0
+
+- The Open, Save and Select folder windows inside other programs are Desk Files too, for example when you attach a file in a browser or open a
+  folder in VS Code. The program gets your choice as before, and Windows still asks before replacing a file.
+- "Use the window from Windows this time" in the ⋯ menu brings back the other window.
+- Fixed: a horizontal scroll bar with nothing to scroll could stay in the list.
+
 ## 1.1.0
 
 - Takes the place of File Explorer everywhere: also for "Show in folder" in browsers and other programs, with the file selected, and for
