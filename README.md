@@ -19,8 +19,8 @@
 - **Details or pictures**, with the previews Windows makes.
 - **Search:** filters the folder as you type; Enter also looks in the folders inside. Patterns such as `*.jpg` work.
 - **The full right-click menu**, including what your other programs add to it.
-- **Safe file operations:** Windows itself copies, moves and deletes, so you get its progress window, its questions before anything is
-  replaced, and the Recycle Bin.
+- **Safe file operations:** nothing is overwritten without asking. Deleted files go to the Recycle Bin. Name clashes, missing permission and
+  everything else that needs a decision go to Windows, with its usual questions.
 - **Copies and extracts faster:** 1,500 small files are copied in about 1 second and unzipped in about 2. Windows' own copying took 8 to 15
   seconds and its unzipping 11 to 16 on the same PC. One big file is copied at the speed of your drive, as before.
 - **Also opens** zip files, network places, phones and the Recycle Bin.
