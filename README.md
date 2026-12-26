@@ -21,9 +21,11 @@
 - **The full right-click menu**, including what your other programs add to it.
 - **Safe file operations:** Windows itself copies, moves and deletes, so you get its progress window, its questions before anything is
   replaced, and the Recycle Bin.
+- **Copies and extracts faster:** 1,500 small files are copied in about 1 second and unzipped in about 2. Windows' own copying took 8 to 15
+  seconds and its unzipping 11 to 16 on the same PC. One big file is copied at the speed of your drive, as before.
 - **Also opens** zip files, network places, phones and the Recycle Bin.
-- **Replaces File Explorer:** if you want, folders and Win+E open here instead.
-- **Light on your PC:** one 0.5 MB program, about 10 MB of memory, no CPU while idle. A folder with 20,000 files opens in under a second.
+- **Replaces File Explorer:** if you want, everything that opens a folder opens it here instead.
+- **Light on your PC:** one 0.6 MB program, about 10 MB of memory, no CPU while idle. A folder with 20,000 files opens in under a second.
 - **Private:** no adverts, no account, no telemetry, no internet use of its own.
 
 ![The same folder as pictures, in light mode](docs/images/pictures.png)
@@ -61,11 +63,15 @@ Undo covers renames and moves made in the same window. To get a deleted file bac
 
 ## Replace File Explorer
 
-Tick **Open folders and Win+E with Desk Files instead of File Explorer** during setup, or turn it on in the ⋯ menu. It changes only your
-own account's settings, and turning it off or uninstalling puts them back.
+Tick **Use Desk Files instead of File Explorer** during setup, or turn it on in the ⋯ menu. Then Desk Files opens for folders, drives,
+Win+E, "Show in folder" in browsers and other programs, and programs that start File Explorer themselves. It changes only your own
+account's settings, and turning it off or uninstalling puts them back.
 
-Some things stay with Windows: the desktop and taskbar, the Open and Save windows inside other programs, Control Panel, and programs
-that start File Explorer by name, such as some "Show in folder" buttons.
+Windows has no setting for that last kind. A small helper (`DeskFiles.exe --watch`) starts when you sign in, notices when a File Explorer
+window opens, opens the same place in Desk Files and closes the other window. You may see it for a moment.
+
+Some things stay with Windows: the desktop and taskbar, which are part of `explorer.exe`, the Open and Save windows inside other programs,
+and Control Panel.
 
 ## Build from source
 
@@ -88,6 +94,8 @@ This runs the tests and creates `DeskFiles.exe` and `DeskFilesSetup.exe`.
 | [`src/folder.rs`](src/folder.rs) | Reading, sorting and searching folders |
 | [`src/shell.rs`](src/shell.rs) | Everything done through Windows: menus, copying, dragging, previews |
 | [`src/replace.rs`](src/replace.rs) | Opens folders here instead of in File Explorer, and undoes it |
+| [`src/fast.rs`](src/fast.rs), [`src/unpack.rs`](src/unpack.rs) | Copies many files at once; extracts archives |
+| [`src/takeover.rs`](src/takeover.rs), [`src/answer.rs`](src/answer.rs) | Takes over File Explorer windows; answers "Show in folder" |
 | [`src/win.rs`](src/win.rs) | The parts of the Windows API in use |
 | [`tools/setup.iss`](tools/setup.iss) | The installer |
 | [`packaging/`](packaging) | Package definition |

@@ -42,7 +42,7 @@ WelcomeLabel2=This will install [name/ver] on your computer.%n%nDesk Files is a 
 FinishedLabel=Desk Files is installed. Open it from the Start menu.%n%nTo remove it, go to Settings > Apps > Installed apps.
 
 [Tasks]
-Name: replace; Description: "Open folders and Win+E with Desk Files instead of File Explorer"; GroupDescription: "File Explorer:"; Flags: unchecked
+Name: replace; Description: "Use Desk Files instead of File Explorer"; GroupDescription: "File Explorer:"; Flags: unchecked
 Name: desktop; Description: "Create a desktop shortcut"; GroupDescription: "Other:"; Flags: unchecked
 
 [Files]
@@ -58,6 +58,8 @@ Root: HKCU; Subkey: "Software\DeskFiles"; Flags: dontcreatekey uninsdeletekey
 [Run]
 ; As the person who started Setup: the choice is kept per user.
 Filename: "{app}\DeskFiles.exe"; Parameters: "--replace --quiet"; StatusMsg: "Opening folders with Desk Files..."; Tasks: replace; Flags: runasoriginaluser
+; After an update: goes on taking the place of File Explorer if that was on, and does nothing otherwise.
+Filename: "{app}\DeskFiles.exe"; Parameters: "--watch"; Tasks: not replace; Flags: runasoriginaluser nowait
 Filename: "{app}\DeskFiles.exe"; Description: "Open Desk Files now"; Flags: postinstall nowait skipifsilent
 
 [UninstallRun]
@@ -65,6 +67,19 @@ Filename: "{app}\DeskFiles.exe"; Description: "Open Desk Files now"; Flags: post
 Filename: "{app}\DeskFiles.exe"; Parameters: "--restore"; RunOnceId: "restore"
 
 [Code]
+{ The helper that waits for File Explorer windows has the program file open. }
+function PrepareToInstall(var NeedsRestart: Boolean): String;
+var I: Integer; W: HWND;
+begin
+  for I := 1 to 40 do begin
+    W := FindWindowByClassName('DeskFilesWatch');
+    if W = 0 then Break;
+    PostMessage(W, $10, 0, 0);
+    Sleep(50);
+  end;
+  Result := '';
+end;
+
 { Every open window is a program of its own. }
 procedure CurUninstallStepChanged(Step: TUninstallStep);
 var I: Integer; W: HWND;

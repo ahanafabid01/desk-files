@@ -1,11 +1,11 @@
 // The Windows shell: file operations, right-click menus, drag and drop, thumbnails and places that are not folders on a disk.
 // Copying, moving and deleting are left to Windows on purpose: it asks before overwriting, shows progress, can ask for
-// administrator rights and puts deleted files in the Recycle Bin.
+// administrator rights and puts deleted files in the Recycle Bin. Only copying many files at once is done in fast.rs.
 use crate::{folder::Item, late, win::*};
 use std::{cell::Cell, ptr::{null, null_mut}, sync::Arc};
 
 #[repr(C)] #[derive(Clone, Copy, PartialEq)] pub struct GUID(pub u32, pub u16, pub u16, pub [u8; 8]);
-const fn ole(n: u32) -> GUID { GUID(n, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]) }
+pub const fn ole(n: u32) -> GUID { GUID(n, 0, 0, [0xC0, 0, 0, 0, 0, 0, 0, 0x46]) }
 const fn bhid(n: u32) -> GUID { GUID(n, 0xF559, 0x11D3, [0x8E, 0x3A, 0, 0xC0, 0x4F, 0x68, 0x37, 0xD5]) }
 const UNKNOWN: GUID = ole(0);
 pub const DROP_TARGET: GUID = ole(0x122);
@@ -36,7 +36,7 @@ pub const RECYCLE_BIN: &str = "::{645FF040-5081-101B-9F08-00AA002F954E}";
 pub const NETWORK: &str = "::{F02C1A0D-BE21-4350-88B0-7367FC96EF3C}";
 
 /// Calls a method of a COM object by its place in the table.
-macro_rules! com { ($p:expr, $i:literal $(, $a:expr => $t:ty)*) => {
+#[macro_export] macro_rules! com { ($p:expr, $i:expr $(, $a:expr => $t:ty)*) => {
     std::mem::transmute::<Ptr, unsafe extern "system" fn(Ptr $(, $t)*) -> i32>(*(*($p.0 as *const *const Ptr)).add($i))($p.0 $(, $a)*)
 } }
 
@@ -60,10 +60,48 @@ pub struct Pidl(Ptr);
 unsafe impl Send for Pidl {}
 impl Drop for Pidl { fn drop(&mut self) { unsafe { CoTaskMemFree(self.0) } } }
 impl Pidl {
+    pub fn ptr(&self) -> Ptr { self.0 }
+    /// Something in this folder, by the short name the shell uses there.
+    pub unsafe fn child(&self, item: Ptr) -> Option<Pidl> { let p = late!("shell32.dll", ILCombine(Ptr, Ptr) -> Ptr)?(self.0, item); (!p.is_null()).then_some(Pidl(p)) }
     pub fn parse(s: &str) -> Option<Pidl> { unsafe { let (mut p, mut a) = (null_mut(), 0); (SHParseDisplayName(wide(s).as_ptr(), null_mut(), &mut p, 0, &mut a) >= 0 && !p.is_null()).then_some(Pidl(p)) } }
     pub fn item(&self) -> Option<Com> { unsafe { let mut o = Com(null_mut()); (SHCreateItemFromIDList(self.0, &SHELL_ITEM, &mut o.0) >= 0).then_some(o) } }
     fn of(c: &Com) -> Option<Pidl> { unsafe { let mut p = null_mut(); (SHGetIDListFromObject(c.0, &mut p) >= 0).then_some(Pidl(p)) } }
 }
+pub const WINDOWS: GUID = GUID(0x9BA05972, 0xF6A8, 0x11CF, [0xA4, 0x42, 0, 0xA0, 0xC9, 0x0A, 0x8F, 0x39]);
+pub const WINDOWS_I: GUID = GUID(0x85CB6900, 0x4D95, 0x11CF, [0x96, 0x0C, 0, 0x80, 0xC7, 0xF4, 0xEE, 0x85]);
+pub const PROVIDER: GUID = GUID(0x6D5140C1, 0x7436, 0x11CE, [0x80, 0x34, 0, 0xAA, 0, 0x60, 0x09, 0xFA]);
+pub const BROWSER: GUID = GUID(0x4C96BE40, 0x915C, 0x11CF, [0x99, 0xD3, 0, 0xAA, 0, 0x4A, 0xE8, 0x37]);
+const FOLDER_VIEW: GUID = GUID(0xCDE725B0, 0xCCC9, 0x4519, [0x91, 0x7E, 0x32, 0x5D, 0x72, 0xFA, 0xB4, 0xCE]);
+/// The places open in a File Explorer window, one per tab, each with the first selected file. Empty while it is still opening.
+pub fn explorer_tabs(top: H) -> Vec<(String, Option<String>)> {
+    const PERSIST: GUID = GUID(0x1AC3D9F0, 0x175C, 0x11D1, [0x95, 0xBE, 0, 0x60, 0x97, 0x97, 0xEA, 0x4F]);
+    const ITEMS: GUID = GUID(0xB63EA76D, 0x1F85, 0x456F, [0xA1, 0x9C, 0x48, 0x15, 0x9E, 0xFA, 0x85, 0x8B]);
+    unsafe {
+        let root = |h: H| late!("user32.dll", GetAncestor(H, u32) -> H).map_or(0, |f| f(h, 2));
+        let (mut all, mut n) = (Com(null_mut()), 0i32);
+        if CoCreateInstance(&WINDOWS, null_mut(), 0x17, &WINDOWS_I, &mut all.0) < 0 || com!(all, 7, &mut n => *mut i32) < 0 { return vec![]; }
+        let one = |i: i32| -> Option<Option<(String, Option<String>)>> {
+            let index = [3u64, i as u32 as u64, 0]; // a VARIANT with a whole number
+            let mut w = Com(null_mut());
+            if com!(all, 8, index.as_ptr() => *const u64, &mut w.0 => *mut Ptr) < 0 || w.0.is_null() { return None; }
+            let (mut b, mut h) = (Com(null_mut()), 0);
+            if com!(w.ask(&PROVIDER)?, 3, &BROWSER => *const GUID, &ole(0x214E2) => *const GUID, &mut b.0 => *mut Ptr) < 0 || com!(b, 3, &mut h => *mut H) < 0 || root(h) != top { return None; }
+            // From here on it is one of ours; what is missing now comes in a moment.
+            Some((|| {
+                let (mut v, mut f, mut id, mut s) = (Com(null_mut()), Com(null_mut()), null_mut(), Com(null_mut()));
+                if com!(b, 15, &mut v.0 => *mut Ptr) < 0 || v.0.is_null() { return None; }
+                let v = v.ask(&FOLDER_VIEW)?;
+                if com!(v, 5, &PERSIST => *const GUID, &mut f.0 => *mut Ptr) < 0 || com!(f, 5, &mut id => *mut Ptr) < 0 || id.is_null() { return None; }
+                let loc = Pidl(id).item()?.name(0x8002_8000)?;
+                let mut first = Com(null_mut());
+                let picked = com!(v, 8, 1 => u32, &ITEMS => *const GUID, &mut s.0 => *mut Ptr) >= 0 && !s.0.is_null() && com!(s, 8, 0 => u32, &mut first.0 => *mut Ptr) >= 0 && !first.0.is_null();
+                Some((loc, if picked { first.name(0x8002_8000) } else { None }))
+            })())
+        };
+        (0..n).filter_map(one).collect::<Option<Vec<_>>>().unwrap_or_default()
+    }
+}
+
 /// Several items as one, even from different folders.
 pub fn group(p: &[Pidl]) -> Option<Com> {
     let list: Vec<Ptr> = p.iter().map(|p| p.0).collect();
@@ -203,6 +241,60 @@ pub fn rename(p: &Pidl, h: H, to: &str) -> bool {
         SHBindToParent(p.0, &SHELL_FOLDER, &mut f.0, &mut child) >= 0 && com!(f, 12, h => H, child => Ptr, wide(to).as_ptr() => *const u16, 0x8001 => u32, null_mut() => *mut Ptr) == 0
     }
 }
+/// Lets Windows copy or move files, with its questions and its progress.
+pub fn transfer(files: &[String], to: &str, moves: bool) {
+    unsafe {
+        let mut o = Com(null_mut());
+        let Some(dest) = Pidl::parse(to).and_then(|p| p.item()) else { return };
+        if CoCreateInstance(&FILE_OPERATION, null_mut(), 0x17, &FILE_OPERATION_I, &mut o.0) < 0 { return; }
+        // In the folder it is already in, a copy gets a new name.
+        let same = files.iter().all(|f| crate::folder::parent(f).is_some_and(|p| p.eq_ignore_ascii_case(to)));
+        com!(o, 5, 0x240 | if same && !moves { 8 } else { 0 } => u32);
+        for f in files { if let Some(i) = Pidl::parse(f).and_then(|p| p.item()) { com!(o, if moves { 14 } else { 16 }, i.0 => Ptr, dest.0 => Ptr, null() => *const u16, null_mut() => Ptr); } }
+        com!(o, 21);
+    }
+}
+pub fn changed(folder: &str) { unsafe { SHChangeNotify(0x1000, 5, wide(folder).as_mut_ptr().cast(), null_mut()); } }
+
+#[repr(C)] struct FORMAT { kind: u16, device: Ptr, aspect: u32, index: i32, medium: u32 }
+#[repr(C)] struct MEDIUM { kind: u32, data: H, owner: Ptr }
+/// The files on the clipboard or in a drag. Empty if they are not on a disk, like photos on a phone.
+unsafe fn files_in(d: &Com) -> Vec<String> {
+    let mut m = MEDIUM { kind: 0, data: 0, owner: null_mut() };
+    if com!(d, 3, &FORMAT { kind: 15, device: null_mut(), aspect: 1, index: -1, medium: 1 } => *const FORMAT, &mut m => *mut MEDIUM) < 0 { return vec![]; }
+    let mut out = vec![];
+    if let Some(f) = late!("shell32.dll", DragQueryFileW(H, u32, *mut u16, u32) -> u32) { for i in 0..f(m.data, u32::MAX, null_mut(), 0) { let mut b = vec![0u16; f(m.data, i, null_mut(), 0) as usize + 1]; f(m.data, i, b.as_mut_ptr(), b.len() as u32); out.push(narrow(&b)); } }
+    late!("ole32.dll", ReleaseStgMedium(*mut MEDIUM) -> i32).map(|f| f(&mut m));
+    out
+}
+/// Pastes the fast way if that is possible.
+pub fn paste(to: &str) -> bool {
+    unsafe {
+        let mut d = Com(null_mut());
+        if late!("ole32.dll", OleGetClipboard(*mut Ptr) -> i32).is_none_or(|f| f(&mut d.0) < 0) { return false; }
+        let kind = late!("user32.dll", RegisterClipboardFormatW(*const u16) -> u32).map_or(0, |f| f(wide("Preferred DropEffect").as_ptr())) as u16;
+        let (mut m, mut moves) = (MEDIUM { kind: 0, data: 0, owner: null_mut() }, false);
+        if com!(d, 3, &FORMAT { kind, device: null_mut(), aspect: 1, index: -1, medium: 1 } => *const FORMAT, &mut m => *mut MEDIUM) >= 0 {
+            let p = GlobalLock(m.data) as *const u32;
+            if !p.is_null() { moves = *p & 2 != 0; GlobalUnlock(m.data); }
+            late!("ole32.dll", ReleaseStgMedium(*mut MEDIUM) -> i32).map(|f| f(&mut m));
+        }
+        let ok = crate::fast::start(files_in(&d), to, moves);
+        if ok && moves { late!("ole32.dll", OleSetClipboard(Ptr) -> i32).map(|f| f(null_mut())); } // what was cut can be pasted once
+        ok
+    }
+}
+/// Some programs delete the files as soon as the drop is over, so a drop is only copied in the background when it comes from a file
+/// manager, which is in front while it is being dragged from. Files out of a zip folder are temporary there too.
+unsafe fn stays(d: &Com) -> bool {
+    let front = late!("user32.dll", GetForegroundWindow() -> H).map_or(0, |f| f());
+    let temp = std::env::temp_dir().display().to_string().to_lowercase();
+    ["DeskFiles", "CabinetWClass"].contains(&crate::takeover::class(front).as_str()) && !files_in(d).iter().any(|f| f.to_lowercase().starts_with(&temp))
+}
+/// Takes a drop the fast way if that is possible.
+unsafe fn drop_fast(d: &Com, to: Option<Pidl>, effect: u32) -> bool {
+    (effect == 1 || effect == 2) && to.and_then(|p| p.item()).and_then(|i| i.name(0x8005_8000)).is_some_and(|to| crate::fast::start(files_in(d), &to, effect == 2))
+}
 /// A new folder or empty file. Windows picks "New folder (2)" when the name is taken.
 pub fn create(folder: &Pidl, h: H, name: &str, dir: bool) -> bool {
     unsafe {
@@ -274,7 +366,14 @@ unsafe extern "system" fn t_drop(t: *mut Target, data: Ptr, keys: u32, pt: POINT
     if let Some(h) = &t.helper { com!(h, 6, data => Ptr, &pt => *const POINT, *effect => u32); }
     let allowed = *effect;
     t_move(t, keys, pt, effect);
-    if *effect != 0 { *effect = allowed; (t.find)(t.win, pt, true); if let Some(n) = t.to.take() { com!(n, 6, data => Ptr, keys => u32, pt => POINT, effect => *mut u32); } }
+    // Dragged with the right button, Windows shows a menu with what to do.
+    let d = std::mem::ManuallyDrop::new(Com(data));
+    if keys & 2 == 0 && *effect != 0 && stays(&d) && drop_fast(&d, (t.find)(t.win, pt, false).1, *effect) {
+        (t.find)(t.win, pt, true);
+        if let Some(n) = t.to.take() { com!(n, 5); }
+        if *effect == 2 { *effect = 0; } // the files are moved here, so nobody else may delete them
+    }
+    else if *effect != 0 { *effect = allowed; (t.find)(t.win, pt, true); if let Some(n) = t.to.take() { com!(n, 6, data => Ptr, keys => u32, pt => POINT, effect => *mut u32); } }
     else if let Some(n) = t.to.take() { com!(n, 5); }
     (t.find)(t.win, POINT { x: -32000, y: -32000 }, false);
     0
@@ -349,6 +448,12 @@ mod tests {
             e = 7; t_over(&mut t, 9, p, &mut e);
             e = 7; t_drop(&mut t, data.0, 9, p, &mut e);
             assert!(wait(&d.join(r"In.box\a.txt")) && d.join("a.txt").exists());
+
+            // Many files take the fast way, and a move on the same drive never does.
+            let many: Vec<_> = (0..30).map(|i| { std::fs::write(d.join(format!("m{i}")), "x").unwrap(); Pidl::parse(&s(&format!("m{i}"))).unwrap() }).collect();
+            let data = group(&many).unwrap().ui(&DATA_OBJECT).unwrap();
+            assert!(!drop_fast(&data, Pidl::parse(&s("New folder")), 2) && drop_fast(&data, Pidl::parse(&s("New folder")), 1));
+            assert!((0..30).all(|i| wait(&d.join(format!(r"New folder\m{i}")))) && d.join("m0").exists());
 
             let seen = read(&s("In.box")).unwrap();
             assert_eq!((seen.len(), seen[0].name.as_str(), seen[0].size, seen[0].dir), (1, "a.txt", 5, false));

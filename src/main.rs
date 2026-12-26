@@ -1,7 +1,7 @@
 #![windows_subsystem = "windows"]
 // Desk Files: a file manager for Windows. This file is the window; view.rs draws the list, folder.rs reads folders and
 // shell.rs asks Windows to do the actual copying, moving and deleting.
-mod draw; mod folder; mod replace; mod shell; mod view; mod win;
+mod answer; mod draw; mod fast; mod folder; mod replace; mod shell; mod takeover; mod unpack; mod view; mod win;
 
 use draw::*;
 use folder::{crumbs, Item};
@@ -12,8 +12,8 @@ use win::*;
 const NAME: &str = "Desk Files";
 const SETTINGS: &str = r"Software\DeskFiles";
 const BTN: usize = 10; const LIST: usize = 40; const SIDE: usize = 41; const ADDR: usize = 42; const FIND: usize = 43;
-const WM_LOADED: u32 = 0x8001; pub const WM_IMAGE: u32 = 0x8002; const WM_FOUND: u32 = 0x8003; const WM_SIDE: u32 = 0x8004; const WM_CHANGED: u32 = 0x8005; const WM_SEL: u32 = 0x8006; pub const WM_RENAME: u32 = 0x8007;
-const HOVER: usize = 1; const RELOAD: usize = 2; const LOOK: usize = 3;
+const WM_LOADED: u32 = 0x8001; pub const WM_IMAGE: u32 = 0x8002; const WM_FOUND: u32 = 0x8003; const WM_SIDE: u32 = 0x8004; const WM_CHANGED: u32 = 0x8005; const WM_SEL: u32 = 0x8006; pub const WM_RENAME: u32 = 0x8007; const WM_DONE: u32 = 0x8008;
+const HOVER: usize = 1; const RELOAD: usize = 2; const LOOK: usize = 3; const ANSWER: usize = 4;
 const BACK: usize = 0; const FORWARD: usize = 1; const UP: usize = 2; const REFRESH: usize = 3; const NEW: usize = 4; const CUT: usize = 5; const COPY: usize = 6; const PASTE: usize = 7; const RENAME: usize = 8; const DELETE: usize = 9; const VIEW: usize = 10; const MORE: usize = 11;
 const BUTTONS: [(&str, u16, &str); 12] = [
     ("Back", 0xE72B, "Alt+Left"), ("Forward", 0xE72A, "Alt+Right"), ("Up", 0xE74A, "Alt+Up"), ("Refresh", 0xE72C, "F5"), ("New", 0xE710, "Ctrl+Shift+N for a folder"), ("Cut", 0xE8C6, "Ctrl+X"),
@@ -22,14 +22,14 @@ const BUTTONS: [(&str, u16, &str); 12] = [
 pub struct Tab { pub loc: String, title: String, back: Vec<String>, forward: Vec<String> }
 /// A line of the sidebar. Without a place it is a heading.
 struct Spot { name: String, loc: String, glyph: u16, pinned: bool, free: u64, total: u64 }
-#[derive(Clone, Copy, PartialEq)] enum Hit { None, Tab(usize), Close(usize), Plus, Crumb(usize), Address }
+#[derive(Clone, Copy, PartialEq)] enum Hit { None, Tab(usize), Close(usize), Plus, Crumb(usize), Address, Find }
 
 pub struct App {
     pub h: H, pub theme: Theme, pub dpi: i32, pub list: H, side: H, addr: H, find: H, tip: H, btn: [H; 12],
     pub font: H, bold: H, pub small: H, glyph: H, tiny: H, pub card: H, plain: H,
     pub tabs: Vec<Tab>, pub tab: usize, pub items: Vec<Item>, pub rows: Vec<u32>, pub error: Option<String>, pub busy: bool, pub deep: bool, pub find_text: String,
     pub sort: usize, pub down: bool, pub grid: bool, hidden: bool, pub cols: [i32; 4], pub pics: view::Pictures, pub cut: HashSet<String>, undo: Vec<Vec<(String, String)>>, pub dragging: bool, pub drop_row: Option<usize>,
-    pick: Vec<String>, pub new: Option<(Instant, HashSet<String>, bool)>, fresh: bool, stale: bool, took: u32, stamp: u64, room: (u64, u64), sel: (usize, u64, bool), sel_asked: bool, watch: u32, pub quiet: bool, pub naming: bool,
+    pick: Vec<String>, pub new: Option<(Instant, HashSet<String>, bool)>, fresh: bool, stale: bool, took: u32, stamp: u64, room: (u64, u64), sel: (usize, u64, bool), sel_asked: bool, watch: u32, last: H, pub quiet: bool, pub naming: bool,
     pins: Vec<String>, spots: Vec<Spot>, side_at: usize, crumbs: Vec<(RECT, String, String)>, hot: H, over: Hit, pub keys: bool,
 }
 
@@ -55,6 +55,8 @@ fn main() {
             if let Err(e) = &r { if !has("--quiet") { say(0, e); } }
             std::process::exit(r.is_err() as i32);
         }
+        if has("--watch") { takeover::run(); return; }
+        takeover::ensure();
         OleInitialize(null_mut());
         // "--select <file>" or Explorer's own "/select,<file>" opens the folder with that file selected.
         let all = args.join(" ");
@@ -85,7 +87,7 @@ unsafe fn run(loc: String, select: Option<String>) {
         h: 0, theme: Theme::now(), dpi: GetDpiForSystem() as i32, list: 0, side: 0, addr: 0, find: 0, tip: 0, btn: [0; 12], font: 0, bold: 0, small: 0, glyph: 0, tiny: 0, card: 0, plain: 0,
         tabs: vec![Tab::new(loc)], tab: 0, items: vec![], rows: vec![], error: None, busy: false, deep: false, find_text: String::new(),
         sort: num("Sort").unwrap_or(0).min(3) as usize, down: num("Down") == Some(1), grid: num("Grid") == Some(1), hidden: num("Hidden").map_or(explorer, |v| v == 1), cols,
-        pics: Default::default(), cut: HashSet::new(), undo: vec![], dragging: false, drop_row: None, pick: select.into_iter().collect(), new: None, fresh: true, stale: false, took: 0, stamp: 0, room: (0, 0), sel: (0, 0, false), sel_asked: false, watch: 0, quiet: false, naming: false,
+        pics: Default::default(), cut: HashSet::new(), undo: vec![], dragging: false, drop_row: None, pick: select.into_iter().collect(), new: None, fresh: true, stale: false, took: 0, stamp: 0, room: (0, 0), sel: (0, 0, false), sel_asked: false, watch: 0, last: 0, quiet: false, naming: false,
         pins: set.as_ref().and_then(|k| k.text("Pinned")).map(|p| p.split('|').filter(|p| !p.is_empty()).map(String::from).collect()).unwrap_or_default(),
         spots: vec![], side_at: usize::MAX, crumbs: vec![], hot: 0, over: Hit::None, keys: false,
     }));
@@ -107,6 +109,7 @@ unsafe fn run(loc: String, select: Option<String>) {
     ShowWindow(h, show);
     SetForegroundWindow(h);
     SetFocus(a.list);
+    if a.pick.is_empty() && real(&here().loc) { answer::start(h, &here().loc); SetTimer(h, ANSWER, 10_000, null_mut()); }
 
     let mut m = MSG::default();
     while GetMessageW(&mut m, 0, 0, 0) > 0 {
@@ -175,6 +178,7 @@ unsafe fn loaded(l: Loaded) {
     let fresh = std::mem::take(&mut a.fresh);
     let mut pick = std::mem::take(&mut a.pick);
     let had = a.items.len();
+    let asked = !pick.is_empty();
     if !fresh { pick.extend(view::selected().iter().map(|i| a.items[*i].path())); }
     (a.busy, a.took, a.room, a.stamp) = (false, l.took, l.room, l.stamp);
     match l.items { Ok(v) => { a.items = v; a.error = None; } Err(e) => { a.items = vec![]; a.error = Some(e); } }
@@ -190,8 +194,21 @@ unsafe fn loaded(l: Loaded) {
         else if since.elapsed().as_secs() < 5 { a.new = Some((since, old, edit)); }
     }
     filter(fresh || had == 0, &pick);
+    if let Some(r) = view::first_selected().filter(|_| asked) { SendMessageW(a.list, 0x1013, r, 0); }
     label();
     if rename { SetFocus(a.list); start_rename(); }
+}
+
+/// Another program wants a file here selected: "Show in folder".
+pub unsafe fn asked_to_select(item: Ptr, only: bool) {
+    let Some(p) = Pidl::parse(&here().loc).and_then(|f| f.child(item)).and_then(|p| p.item()).and_then(|i| i.name(0x8002_8000)) else { return };
+    ask_select(p, only);
+}
+unsafe fn ask_select(p: String, only: bool) {
+    let a = app();
+    if only { a.pick.clear(); view::state(usize::MAX, 0, 3); }
+    a.pick.push(p);
+    if !a.busy { load(false); }
 }
 
 /// Applies the search box to what is in the folder.
@@ -379,7 +396,7 @@ unsafe fn command(b: usize) {
         CUT | COPY => if let Some(g) = selection() {
             if shell::verb(&g, a.h, if b == CUT { "cut" } else { "copy" }, false) { a.cut = if b == CUT { view::selected().iter().map(|i| a.items[*i].path()).collect() } else { HashSet::new() }; InvalidateRect(a.list, null(), 0); }
         },
-        PASTE => if real(&here().loc) { if let Some(f) = folder_item() { expect_new(false); moving(a.cut.drain(), &here().loc); shell::verb(&f, a.h, "paste", false); soon(); } },
+        PASTE => if real(&here().loc) { if let Some(f) = folder_item() { expect_new(false); moving(a.cut.drain(), &here().loc); if !shell::paste(&here().loc) { shell::verb(&f, a.h, "paste", false); } soon(); } },
         RENAME => start_rename(),
         DELETE => if let Some(g) = selection() { shell::verb(&g, a.h, "delete", shift); soon(); },
         VIEW => { a.grid = !a.grid; a.pics.clear(true); let p: Vec<String> = view::selected().iter().map(|i| a.items[*i].path()).collect(); view::scale(); view::show(false, &p); name_view(); if let Some(r) = view::focused() { SendMessageW(a.list, 0x1013, r, 0); } }
@@ -449,7 +466,7 @@ unsafe fn more() {
     let mut l = vec![(1, "New tab\tCtrl+T", 0), (2, "New window\tCtrl+N", 0), (0, "", 0)];
     for (i, s) in SORTS.iter().enumerate() { l.push((10 + i, *s, tick(a.sort == i))); }
     l.extend([(0, "", 0), (3, "Show hidden files\tCtrl+H", tick(a.hidden)), (4, if pinned { "Unpin this folder from the sidebar" } else { "Pin this folder to the sidebar" }, grey(loc != THIS_PC)), (5, "Open in Terminal", grey(disk)), (6, "Copy path", 0), (7, "Properties\tAlt+Enter", 0), (9, "Undo rename or move\tCtrl+Z", grey(!a.undo.is_empty())), (0, "", 0),
-        (8, "Open folders and Win+E with Desk Files", tick(replace::is_on()))]);
+        (8, "Use Desk Files instead of File Explorer", tick(replace::is_on()))]);
     match popup(&l, below(a.btn[MORE])) {
         1 => new_tab(THIS_PC, true), 2 => new_window(&loc), 3 => toggle_hidden(), 4 => pin(&loc), 5 => terminal(), 6 => copy_text(&paths()), 7 => properties(), 9 => undo(),
         8 => if replace::is_on() { replace::turn_off(); } else if let Err(e) = replace::turn_on() { say(a.h, &e); },
@@ -485,6 +502,8 @@ unsafe fn context(mut at: POINT) {
     let mut own = vec![];
     if dir { own.extend([(1, "Open in new tab", 0), (2, if a.pins.contains(&p) { "Unpin from the sidebar" } else { "Pin to the sidebar" }, 0)]); }
     if a.deep && sel.len() == 1 { own.push((3, "Go to its folder", 0)); }
+    let packed = real(&loc) && sel.iter().all(|i| !a.items[*i].dir && unpack::is_archive(&a.items[*i].name));
+    if packed { own.push((5, "Extract here", 0)); }
     if real(&loc) { own.push((4, "Copy path", 0)); }
     if !own.is_empty() { own.push((0, "", 0)); }
     let m = fill_menu(&own);
@@ -493,10 +512,12 @@ unsafe fn context(mut at: POINT) {
     match r {
         Ok(1) => new_tab(&p, false), Ok(2) => pin(&p), Ok(4) => copy_text(&paths()),
         Ok(3) => if let Some(f) = folder::parent(&p) { go(&f); a.pick = vec![p]; },
+        Ok(5) => unpack::extract(a.h, sel.iter().map(|i| a.items[*i].path()).collect(), WM_DONE),
         Err(v) => match v.as_str() {
             "open" => if here().loc == shell::RECYCLE_BIN || !dir && one.pidl.is_some() { shell::open_default(&g, a.h); } else { open_selected(); },
             "opennewtab" => new_tab(&p, false), "opennewwindow" | "opennewprocess" => new_window(&p),
             "rename" => start_rename(), "cut" => command(CUT), "copy" => command(COPY), "delete" => command(DELETE),
+            "paste" if shell::paste(&p) => {}
             "paste" => { if let Some(i) = one.id().and_then(|i| i.item()) { shell::verb(&i, a.h, "paste", false); } }
             _ => {}
         },
@@ -668,6 +689,8 @@ unsafe fn create(h: H) {
     a.addr = control("EDIT", "", 0x4001_0080, ADDR);
     a.find = control("EDIT", "", 0x5001_0080, FIND);
     SendMessageW(a.find, 0x1501, 1, wide("Search this folder").as_ptr() as isize);
+    // Suggests nothing, but makes Ctrl+Backspace remove a word instead of adding an invisible character.
+    if let Some(f) = late!("shlwapi.dll", SHAutoComplete(H, u32) -> i32) { f(a.find, 0xA000_0000); }
     for i in 4..12 { a.btn[i] = control("BUTTON", BUTTONS[i].0, 0x5001_000B, BTN + i); }
     a.side = control("LISTBOX", "Places", 0x5021_0151, SIDE);
     a.list = view::create(h, LIST);
@@ -750,7 +773,7 @@ fn hit(p: POINT) -> Hit {
         return if inside(&plus_box(), p) { Hit::Plus } else { Hit::None };
     }
     if let Some(i) = a.crumbs.iter().position(|c| inside(&c.0, p)) { return Hit::Crumb(i); }
-    if inside(&addr_box(), p) { Hit::Address } else { Hit::None }
+    if inside(&addr_box(), p) { Hit::Address } else if inside(&find_box(), p) { Hit::Find } else { Hit::None }
 }
 
 fn icon(dc: H, code: u16, r: RECT, font: H, c: u32) { text(dc, &String::from_utf16_lossy(&[code]), r, font, c, CENTER); }
@@ -880,6 +903,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
     match m {
         WM_LOADED => { loaded(*Box::from_raw(l as *mut Loaded)); 0 }
         WM_IMAGE => { a.pics.add(*Box::from_raw(l as *mut view::Done)); InvalidateRect(a.list, null(), 0); 0 }
+        WM_DONE => { let p = *Box::from_raw(l as *mut String); if folder::parent(&p).as_deref() == Some(here().loc.as_str()) { ask_select(p, true); } 0 }
         WM_FOUND => { let b = *Box::from_raw(l as *mut (usize, Vec<Item>)); found(b.0, b.1, w == 1); 0 }
         WM_SIDE => { show_spots(*Box::from_raw(l as *mut Vec<Spot>)); 0 }
         WM_CHANGED => {
@@ -926,18 +950,23 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
         }
         0x2A3 => { over(Hit::None); 0 }
         0x201 => {
-            match hit(at) { Hit::Tab(i) => show_tab(i), Hit::Close(i) => close_tab(i), Hit::Plus => new_tab(THIS_PC, true), Hit::Crumb(i) => { let l = a.crumbs[i].2.clone(); if i + 1 == a.crumbs.len() { edit_address(); } else { go(&l); } } Hit::Address => edit_address(), Hit::None => {} }
+            match hit(at) { Hit::Tab(i) => show_tab(i), Hit::Close(i) => close_tab(i), Hit::Plus => new_tab(THIS_PC, true), Hit::Crumb(i) => { let l = a.crumbs[i].2.clone(); if i + 1 == a.crumbs.len() { edit_address(); } else { go(&l); } } Hit::Address => edit_address(), Hit::Find => { SetFocus(a.find); } Hit::None => {} }
             0
         }
         0x208 => { if let Hit::Tab(i) | Hit::Close(i) = hit(at) { close_tab(i); } if let Hit::Crumb(i) = hit(at) { let l = a.crumbs[i].2.clone(); new_tab(&l, false); } 0 }
         0x319 => match l >> 16 & 0xFFF { 1 => { step(true); 1 } 2 => { step(false); 1 } _ => DefWindowProcW(h, m, w, l) }, // the side buttons of a mouse
         0x219 => { if matches!(w, 0x8000 | 0x8004) { spots(); if here().loc == THIS_PC { load(false); } } 1 } // a drive came or went
         0x20 => {
+            if w as H == h && l & 0xFFFF == 1 && a.over == Hit::Find {
+                if let Some(f) = late!("user32.dll", SetCursor(H) -> H) { f(LoadCursorW(0, 32513)); }
+                return 1;
+            }
             let hot = if a.btn.contains(&(w as H)) { w as H } else { 0 };
             if hot != a.hot { for b in [a.hot, hot] { if b != 0 { InvalidateRect(b, null(), 0); } } a.hot = hot; if hot != 0 { SetTimer(h, HOVER, 100, null_mut()); } }
             DefWindowProcW(h, m, w, l)
         }
         0x113 if w == RELOAD => { if !a.busy && !a.naming && !a.dragging { load(false); } 0 } // otherwise it comes round again
+        0x113 if w == ANSWER => { KillTimer(h, ANSWER); answer::stop(); 0 }
         0x113 if w == LOOK => { look(); 0 }
         0x113 => {
             let (mut p, mut r) = (POINT::default(), RECT::default());
@@ -945,7 +974,9 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             if a.hot == 0 || !inside(&r, p) { let old = std::mem::take(&mut a.hot); if old != 0 { InvalidateRect(old, null(), 0); } KillTimer(h, HOVER); }
             0
         }
-        7 => { SetFocus(a.list); 0 }
+        // Coming back from another window, the cursor is where it was.
+        6 => { if w & 0xFFFF == 0 { a.last = GetFocus(); } DefWindowProcW(h, m, w, l) }
+        7 => { SetFocus(if a.last != 0 && a.last != h && late!("user32.dll", IsWindowVisible(H) -> i32).is_some_and(|f| f(a.last) != 0) { a.last } else { a.list }); 0 }
         0x1A => { colours(); 0 }
         0x2E0 => {
             let old = std::mem::replace(&mut a.dpi, (w & 0xFFFF) as i32);
@@ -956,7 +987,7 @@ unsafe extern "system" fn proc(h: H, m: u32, w: usize, l: isize) -> isize {
             layout();
             0
         }
-        2 => { TURN.fetch_add(1, Relaxed); shell::unwatch(a.watch); save(); PostQuitMessage(0); 0 }
+        2 => { answer::stop(); TURN.fetch_add(1, Relaxed); shell::unwatch(a.watch); save(); PostQuitMessage(0); 0 }
         _ => DefWindowProcW(h, m, w, l),
     }
 }

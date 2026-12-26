@@ -1,11 +1,13 @@
 // Makes Windows open folders with Desk Files, and undoes it. Only for the current user, so no administrator rights are needed.
 //
-// Two documented places: the default action for folders and drives, and the command behind Win+E and the taskbar icon.
-use crate::win::*;
+// Two documented places: the default action for folders and drives, and the command behind Win+E and the taskbar icon. What still opens
+// in File Explorer is taken over by takeover.rs, which starts at sign-in.
+use crate::{takeover, win::*};
 
 const CLASSES: &str = r"Software\Classes";
 const WIN_E: &str = r"CLSID\{52205fd8-5dfb-447d-801a-d0b52f2e83e1}";
 const US: &str = "DeskFiles";
+const RUN: &str = r"Software\Microsoft\Windows\CurrentVersion\Run";
 
 fn me() -> String { std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_default() }
 /// A copy that was only downloaded could be deleted or moved, and then no folder would open any more.
@@ -16,15 +18,22 @@ pub fn turn_on() -> Result<(), String> {
     let r = set(HKCU, CLASSES, &me());
     if r.is_err() { clear(HKCU, CLASSES); }
     tell();
+    if r.is_ok() {
+        if let Some(k) = Key::create(HKCU, RUN) { k.set_text("Desk Files", &format!("\"{}\" --watch", me())); }
+        takeover::start();
+    }
     r
 }
 /// For everyone who is signed in: the uninstaller may run as another user than the one who turned it on.
 // ponytail: someone who is signed out keeps the setting until they turn it off in Settings > Default apps; load their hive if that ever matters
 pub fn turn_off() {
+    takeover::stop();
     clear(HKCU, CLASSES);
-    if let Some(k) = Key::open(HKU, "", false) { for sid in k.keys() { if sid.starts_with("S-1-5-21-") && !sid.ends_with("_Classes") { clear(HKU, &format!(r"{sid}\{CLASSES}")); } } }
+    no_start(HKCU, RUN);
+    if let Some(k) = Key::open(HKU, "", false) { for sid in k.keys() { if sid.starts_with("S-1-5-21-") && !sid.ends_with("_Classes") { clear(HKU, &format!(r"{sid}\{CLASSES}")); no_start(HKU, &format!(r"{sid}\{RUN}")); } } }
     tell();
 }
+fn no_start(root: H, run: &str) { if let Some(k) = Key::open(root, run, true).filter(|k| k.text("Desk Files").is_some_and(|c| c.to_lowercase().contains("deskfiles.exe"))) { k.delete("Desk Files"); } }
 fn tell() { unsafe { SHChangeNotify(0x0800_0000, 0, std::ptr::null_mut(), std::ptr::null_mut()); } }
 
 fn on(root: H, base: &str) -> bool { Key::open(root, &format!(r"{base}\Directory\shell"), false).and_then(|k| k.text("")).as_deref() == Some(US) }
